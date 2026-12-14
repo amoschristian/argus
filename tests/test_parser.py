@@ -329,6 +329,230 @@ class ProcessFindingTest(unittest.TestCase):
         self.assertEqual(finding["fix"], "")
 
 
+# Prompt v5: the finding body is split into labelled sections, and the legacy
+# `Failure:` label is read as the Technical evidence.
+STRUCTURED_REVIEW = """[Critical] apps/timesheet/service/calculator.py:27-34 — approved request overtime is dropped on a rest day
+
+Summary: Approved overtime on a rest day is paid as regular time, so the
+employee loses the extra pay.
+When does it happen:
+- The company has request-based overtime on and overtime on rest days is also
+  enabled.
+- The employee works a rest day with an approved overtime request.
+Root cause:
+1. The working-hours lookup treats the rest day as non-working and returns
+   zero, so the separator never sets the overtime duration.
+2. The synced-overtime calculation also returns zero, so the pay item
+   recommendation is left as None.
+Impact:
+- The approved overtime hours are paid as regular time, so the employee is
+  underpaid for the hours worked.
+- The payslip shows no overtime line, so payroll cannot see that the overtime
+  was dropped.
+Technical evidence: The company enables request-based overtime through
+`CompanySettingsSerializer`, and nothing stops it from also enabling overtime on
+rest days. For a rest day, the working-hours lookup returns 0
+(`apps/leave/models.py:3023`), so the separator's overtime branch never runs and
+the worked duration stays regular. `calculate_time_synced` then returns 0 at
+`apps/timesheet/service/calculator.py:494`, so the pay item recommendation is
+None. The same hours on a normal working day pay 4h of overtime, which is the
+contrasting case.
+Fix: Handle the rest day before the working-hours threshold. Add a separator test for OFF, REST and HOLIDAY days.
+"""
+
+
+class StructuredProseTest(unittest.TestCase):
+    def setUp(self):
+        self.result = parse_review(STRUCTURED_REVIEW)
+        self.finding = self.result.data["findings"][0]
+
+    def test_sections_are_parsed_and_verbatim(self):
+        self.assertEqual(
+            self.finding["summary"],
+            "Approved overtime on a rest day is paid as regular time, so the "
+            "employee loses the extra pay.",
+        )
+        self.assertEqual(
+            self.finding["when"],
+            [
+                "The company has request-based overtime on and overtime on rest "
+                "days is also enabled.",
+                "The employee works a rest day with an approved overtime request.",
+            ],
+        )
+        self.assertEqual(
+            self.finding["root_cause"],
+            [
+                "The working-hours lookup treats the rest day as non-working and "
+                "returns zero, so the separator never sets the overtime duration.",
+                "The synced-overtime calculation also returns zero, so the pay item "
+                "recommendation is left as None.",
+            ],
+        )
+        self.assertEqual(
+            self.finding["impact"],
+            [
+                "The approved overtime hours are paid as regular time, so the "
+                "employee is underpaid for the hours worked.",
+                "The payslip shows no overtime line, so payroll cannot see that the "
+                "overtime was dropped.",
+            ],
+        )
+
+    def test_markers_and_numbering_are_stripped(self):
+        for item in self.finding["when"] + self.finding["impact"]:
+            self.assertFalse(item.startswith(("-", "•", "*")))
+        for item in self.finding["root_cause"]:
+            self.assertFalse(item.startswith("1. "))
+            self.assertFalse(item.startswith("2. "))
+
+    def test_failure_is_the_evidence_so_old_consumers_see_the_text(self):
+        self.assertEqual(self.finding["failure"], self.finding["evidence"])
+        self.assertIn("apps/leave/models.py:3023", self.finding["evidence"])
+        self.assertIn("apps/timesheet/service/calculator.py:494", self.finding["evidence"])
+        self.assertIn("4h of overtime", self.finding["evidence"])
+
+    def test_fix_stays_verbatim(self):
+        self.assertEqual(
+            self.finding["fix"],
+            "Handle the rest day before the working-hours threshold. Add a "
+            "separator test for OFF, REST and HOLIDAY days.",
+        )
+
+    def test_header_and_location_are_unchanged(self):
+        self.assertEqual(self.finding["severity"], "Critical")
+        self.assertEqual(self.finding["file"], "apps/timesheet/service/calculator.py")
+        self.assertEqual(self.finding["lines"], "27-34")
+        self.assertEqual(self.finding["title"], "approved request overtime is dropped on a rest day")
+
+
+class PartialDriftTest(unittest.TestCase):
+    def test_summary_plus_legacy_failure_uses_the_failure_as_evidence(self):
+        text = (
+            "[Major] apps/payroll/my/calculators/overtime.py:41 — legacy body with a summary\n"
+            "\n"
+            "Summary: The rate is not pro-rated for a mid-month joiner, so they are overpaid.\n"
+            "Failure: An employee who joins mid-month gets a full month of overtime pay.\n"
+            "Fix: Pro-rate by the days employed.\n"
+        )
+        finding = parse_review(text).data["findings"][0]
+        self.assertEqual(
+            finding["summary"],
+            "The rate is not pro-rated for a mid-month joiner, so they are overpaid.",
+        )
+        self.assertEqual(finding["when"], [])
+        self.assertEqual(finding["root_cause"], [])
+        self.assertEqual(finding["impact"], [])
+        self.assertEqual(
+            finding["evidence"],
+            "An employee who joins mid-month gets a full month of overtime pay.",
+        )
+        self.assertEqual(finding["failure"], finding["evidence"])
+        self.assertEqual(finding["fix"], "Pro-rate by the days employed.")
+
+    def test_no_evidence_falls_back_to_the_sections_for_failure(self):
+        text = (
+            "[Major] apps/money.py:9 — sections without evidence\n"
+            "Summary: The summary line.\n"
+            "When does it happen:\n"
+            "- A full condition sentence.\n"
+            "Impact:\n"
+            "- A full consequence sentence.\n"
+            "Fix: Fix it.\n"
+        )
+        finding = parse_review(text).data["findings"][0]
+        self.assertEqual(finding["evidence"], "")
+        self.assertEqual(
+            finding["failure"],
+            "The summary line. A full condition sentence. A full consequence sentence.",
+        )
+        self.assertEqual(finding["fix"], "Fix it.")
+
+    def test_question_mark_and_alternative_markers(self):
+        text = (
+            "[Major] a.py:9 — tolerated label variance\n"
+            "Summary: One full sentence.\n"
+            "When does it happen?\n"
+            "The flag is on and the day is a rest day.\n"
+            "Root cause:\n"
+            "1) the lookup returns zero, so the branch is skipped.\n"
+            "2) the total stays regular.\n"
+            "Impact:\n"
+            "* overtime is unpaid, so the employee is underpaid.\n"
+            "Technical evidence: the full narrative.\n"
+        )
+        finding = parse_review(text).data["findings"][0]
+        self.assertEqual(finding["when"], ["The flag is on and the day is a rest day."])
+        self.assertEqual(
+            finding["root_cause"],
+            [
+                "the lookup returns zero, so the branch is skipped.",
+                "the total stays regular.",
+            ],
+        )
+        self.assertEqual(
+            finding["impact"],
+            ["overtime is unpaid, so the employee is underpaid."],
+        )
+        self.assertEqual(finding["evidence"], "the full narrative.")
+        self.assertEqual(finding["failure"], "the full narrative.")
+
+
+class StructuredJsonFallbackTest(unittest.TestCase):
+    def _finding(self, payload_item):
+        text = "```json\n" + json.dumps(
+            {"risk": "Major" if False else "Medium", "findings": [payload_item]}
+        ) + "\n```"
+        return parse_review(text).data["findings"][0]
+
+    def test_sections_pass_through_when_present(self):
+        finding = self._finding(
+            {
+                "severity": "Major",
+                "file": "a.py",
+                "lines": "7",
+                "title": "t",
+                "failure": "f",
+                "fix": "x",
+                "summary": "  s  ",
+                "when": [" one ", "", "two"],
+                "root_cause": ["step"],
+                "impact": [],
+                "evidence": "e",
+            }
+        )
+        self.assertEqual(finding["summary"], "s")
+        self.assertEqual(finding["when"], ["one", "two"])
+        self.assertEqual(finding["root_cause"], ["step"])
+        self.assertEqual(finding["impact"], [])
+        self.assertEqual(finding["evidence"], "e")
+
+    def test_no_sections_keeps_the_pre_v5_shape(self):
+        finding = self._finding(
+            {
+                "severity": "Major",
+                "file": "a.py",
+                "lines": "7",
+                "title": "t",
+                "failure": "f",
+                "fix": "x",
+            }
+        )
+        self.assertEqual(
+            set(finding), {"severity", "file", "lines", "title", "failure", "fix"}
+        )
+
+
+class LegacyShapeTest(unittest.TestCase):
+    def test_legacy_prose_findings_keep_the_exact_dict_shape(self):
+        findings = parse_review(MESSY_REVIEW).data["findings"]
+        for finding in findings:
+            self.assertEqual(
+                set(finding),
+                {"severity", "file", "lines", "title", "failure", "fix"},
+            )
+
+
 class FindingsFallbackTest(unittest.TestCase):
     def test_json_findings_are_used_when_the_prose_has_no_headers(self):
         text = (

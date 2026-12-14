@@ -62,14 +62,17 @@ export function App(): JSX.Element {
   }, [busy, load])
 
   const counts = useMemo(() => {
-    const list = prs ?? []
+    const allGroups = groupPullRequests(prs ?? [])
     return {
-      all: list.length,
-      unreviewed: list.filter(isUnreviewed).length,
-      reviewed: list.filter((pr) => pr.review_status === 'done').length,
-      high: list.filter(
-        (pr) =>
-          pr.review_status === 'done' && pr.risk_effective === 'High' && !pr.stale,
+      all: allGroups.length,
+      unreviewed: allGroups.filter((group) => group.prs.some(isUnreviewed)).length,
+      reviewed: allGroups.filter((group) =>
+        group.prs.some((pr) => pr.review_status === 'done'),
+      ).length,
+      high: allGroups.filter((group) =>
+        group.prs.some(
+          (pr) => pr.review_status === 'done' && pr.risk_effective === 'High' && !pr.stale,
+        ),
       ).length,
     }
   }, [prs])

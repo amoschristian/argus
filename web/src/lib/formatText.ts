@@ -29,15 +29,18 @@ const BOUNDARY = /[.!?][)"'”’]*\s+/g
 const PRECEDING_TOKEN = /([A-Za-z][A-Za-z.]*)$/
 const CODE_SPAN = /`[^`]+`/g
 const MASK = /\uFFFC(\d+)\uFFFC/g
+const CLAUSE = /; +/
 
 /**
- * Split prose into sentences. Every character is preserved except the
- * whitespace between sentences; each result is trimmed.
+ * Split prose into sentences, then break each sentence at semicolon clause
+ * boundaries so stored reports render stepwise. Every character is preserved
+ * except the whitespace between sentences and around the split semicolons; each
+ * result is trimmed.
  *
  * Inline code spans are masked first so punctuation inside them (`!=`, dots in
- * paths) can never break a sentence. `Intl.Segmenter` handles prose best but
- * merges a sentence that opens with a code span, so its segments are refined by
- * the guarded regex splitter.
+ * paths, semicolons) can never break a sentence or a clause. `Intl.Segmenter`
+ * handles prose best but merges a sentence that opens with a code span, so its
+ * segments are refined by the guarded regex splitter.
  */
 export function splitSentences(text: string): string[] {
   const source = text.trim()
@@ -52,6 +55,7 @@ export function splitSentences(text: string): string[] {
     : [masked]
   return segments
     .flatMap((segment) => splitWithRegex(segment))
+    .flatMap((part) => part.split(CLAUSE))
     .map((part) => part.replace(MASK, (_, index: string) => spans[Number(index)]))
     .map((part) => part.trim())
     .filter(Boolean)

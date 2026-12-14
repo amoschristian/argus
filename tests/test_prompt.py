@@ -24,8 +24,8 @@ def prompt(**overrides) -> str:
 
 
 class PromptVersionTest(unittest.TestCase):
-    def test_version_is_three(self):
-        self.assertEqual(PROMPT_VERSION, 3)
+    def test_version_is_six(self):
+        self.assertEqual(PROMPT_VERSION, 6)
 
     def test_starts_with_self_review_mention(self):
         self.assertTrue(prompt().startswith("@self-review\n"))
@@ -100,6 +100,154 @@ class MetadataBlockTest(unittest.TestCase):
         text = prompt()
         self.assertIn("Do not edit, write, create, delete, or fix any file", text)
         self.assertIn("Do not run git fetch, git checkout, or switch branches", text)
+
+
+class OutputStyleTest(unittest.TestCase):
+    def test_asks_for_stepwise_sentences(self):
+        text = prompt()
+        self.assertIn("one causal step per sentence", text)
+        self.assertIn("25 words", text)
+
+    def test_asks_for_plain_english_before_symbols(self):
+        text = " ".join(prompt().split())
+        self.assertIn("plain English", text)
+        self.assertIn('refer back to it as "that branch", "the check" or "it"', text)
+        self.assertIn("Avoid:", text)
+        self.assertIn("Prefer:", text)
+
+    def test_prefer_example_keeps_the_identifier_and_paths(self):
+        example = prompt().split("    Prefer:", 1)[1].split("\n", 1)[0]
+        self.assertIn("`get_working_hours_of_a_day('saturday')`", example)
+        self.assertIn("`apps/leave/models.py:3023`", example)
+        self.assertIn("`apps/timesheet/service/calculator.py:494-495`", example)
+        self.assertIn("`calculate_time_synced`", example)
+
+    def test_example_models_the_structured_skeleton(self):
+        text = prompt()
+        self.assertNotIn("steps → what goes wrong", text)
+        example = text.split("on its own lines:", 1)[1].split("Every finding", 1)[0]
+        for line in (
+            "    [Critical] apps/timesheet/service/calculator.py:27-34 — short one-line title",
+            "    Summary: The request-based split pays rest-day overtime as regular time",
+            "    When does it happen:",
+            "    - The company runs `overtime_based_on_request` and works a rest day",
+            "    Root cause:",
+            "    1. `split_timesheet_based_on_request` asks for that rest day's working",
+            "    Impact:",
+            "    - The approved rest-day overtime is paid as regular time",
+            "    Technical evidence: the full stepwise narrative",
+            "    Fix: gate `split_timesheet_based_on_request` on",
+        ):
+            self.assertIn(line, example)
+        self.assertNotIn("→", example)
+
+    def test_example_root_cause_steps_carry_inline_refs(self):
+        example = prompt().split("    Root cause:", 1)[1].split("    Impact:", 1)[0]
+        self.assertIn("`split_timesheet_based_on_request`", example)
+        self.assertIn("`calculate_time_synced`", example)
+        self.assertIn("`apps/timesheet/service/calculator.py:27-34`", example)
+        self.assertIn("`apps/timesheet/service/calculator.py:494-495`", example)
+
+    def test_fix_guidance_asks_for_two_sentences(self):
+        text = prompt().split("## Output", 1)[1]
+        self.assertIn(
+            "one short imperative sentence for the change, then a separate"
+            " sentence for the test to add",
+            text.replace("\n", " "),
+        )
+
+
+class StructuredSectionsTest(unittest.TestCase):
+    def test_names_every_section(self):
+        text = prompt()
+        for label in (
+            "Summary:",
+            "When does it happen:",
+            "Root cause:",
+            "Impact:",
+            "Technical evidence:",
+        ):
+            self.assertIn(label, text)
+
+    def test_points_are_complete_explanatory_sentences(self):
+        text = " ".join(prompt().split())
+        self.assertIn("is a complete short sentence", text)
+        self.assertIn("15-30 words", text)
+        self.assertIn("Never a `flag=True` fragment", text)
+        self.assertIn('Never a noun phrase like "Lost pay"', text)
+
+    def test_technical_evidence_is_mandatory_and_supports_the_sections(self):
+        text = " ".join(prompt().split())
+        self.assertIn("Technical evidence is mandatory", text)
+        self.assertIn("must be supported in Technical evidence", text)
+        self.assertIn("Do not treat a claim as covered just because a bullet", text)
+
+    def test_lists_are_required_but_evidence_and_fix_stay_prose(self):
+        text = " ".join(prompt().split())
+        self.assertIn("bulletize the Technical evidence or Fix text", text)
+        self.assertIn("are required lists; the evidence and the Fix stay prose", text)
+        self.assertIn("the sections explain what is happening and why", text)
+
+    def test_every_section_keeps_the_plain_english_rules(self):
+        text = " ".join(prompt().split())
+        self.assertIn("Write every section in plain English", text)
+        self.assertIn("No file:line and no symbol chain in it", text)
+        self.assertIn("one condition per bullet", text)
+        self.assertIn("one consequence per bullet", text)
+        self.assertIn("one causal step per point in causal order", text)
+
+
+class CompletenessTest(unittest.TestCase):
+    """v5 must not repeat v4's dropped-evidence failure mode."""
+
+    def test_completeness_outranks_plain_english(self):
+        text = " ".join(prompt().split())
+        self.assertIn("Completeness outranks brevity and plain English", text)
+        self.assertIn(
+            "never a reason to omit it", text
+        )
+        self.assertIn("must appear exactly once in Technical evidence", text)
+        self.assertIn("If a reader cannot find the code", text)
+
+    def test_evidence_names_every_distinct_location(self):
+        text = " ".join(prompt().split())
+        self.assertIn("every distinct location", text)
+        self.assertIn("and every function or value the chain depends on", text)
+        self.assertIn("it is collapsed by default", text)
+        self.assertIn("does not license dropping it from the finding", text)
+
+    def test_naming_rules_are_scoped_by_layer(self):
+        text = " ".join(prompt().split())
+        self.assertIn("The naming rules depend on the layer", text)
+        self.assertIn("Root cause is the debugging layer", text)
+        self.assertIn("Technical evidence is the forensic layer", text)
+
+
+class InlineReferenceTest(unittest.TestCase):
+    """v6 puts the location in the Root cause sentence, not only the evidence."""
+
+    def test_root_cause_step_names_function_and_path(self):
+        text = " ".join(prompt().split())
+        self.assertIn(
+            "must name the exact function and its path:lines in that sentence",
+            text,
+        )
+        self.assertIn("in backticks", text)
+
+    def test_root_cause_forbids_invented_lines(self):
+        text = " ".join(prompt().split())
+        self.assertIn("never guess a line number", text)
+        self.assertIn("cite only locations you actually read or traced", text)
+
+    def test_fix_names_the_function_or_condition(self):
+        text = " ".join(prompt().split())
+        self.assertIn("name the exact function or condition", text)
+        self.assertIn("`split_timesheet_based_on_request`", text)
+
+    def test_when_names_the_exact_setting(self):
+        text = " ".join(prompt().split())
+        self.assertIn("names that exact setting once in backticks", text)
+        self.assertIn("`overtime_based_on_request`", text)
 
 
 if __name__ == "__main__":

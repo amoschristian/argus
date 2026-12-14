@@ -41,6 +41,6 @@
   "review": {
     "model": "commandcode/meta/muse-ember-1.1#xhigh",
     "timeoutSeconds": 1800,
-    "promptVersion": 3
+    "promptVersion": 6
   }
 }

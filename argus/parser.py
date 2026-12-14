@@ -220,8 +220,38 @@ LOCATION_LINES_RE = re.compile(r"^(?P<file>.+?):(?P<lines>\d+(?:[-,]\d+)*)$")
 PROSE_BOUNDARY_RE = re.compile(
     r"^(?:Ticket|Tests:|Self-review:|Risk:|Not verified:|Reviewed:|Verification|##|---)"
 )
-FAILURE_LABEL = "Failure:"
-FIX_LABEL = "Fix:"
+# Prompt-v5 finding sections. A label must be followed by a colon (plus an
+# optional `?` for "When does it happen?"), or stand alone on its line: a prose
+# sentence that merely starts with one of the names is body text, not a label.
+V5_LABEL_RE = re.compile(
+    r"^(?P<name>Technical evidence|When does it happen|Root cause|Summary|Impact)"
+    r"(?:\s*:\s*|\s*\?\s*:?\s*|\s*$)(?P<rest>.*)$"
+)
+# The pre-v5 labels always carry their colon, exactly as before.
+LEGACY_LABEL_RE = re.compile(r"^(?P<name>Failure|Fix)\s*:\s*(?P<rest>.*)$")
+
+
+def _section_label(line: str) -> re.Match | None:
+    return LEGACY_LABEL_RE.match(line) or V5_LABEL_RE.match(line)
+
+
+SECTION_MODE_BY_LABEL = {
+    "Summary": "summary",
+    "When does it happen": "when",
+    "Root cause": "root_cause",
+    "Impact": "impact",
+    "Technical evidence": "evidence",
+    "Failure": "evidence",
+    "Fix": "fix",
+}
+# Modes whose body is a bullet or numbered list rather than one paragraph.
+LIST_MODES = frozenset({"when", "root_cause", "impact"})
+# Any of these labels makes the finding structured; `Failure:` alone stays
+# legacy so reports written before v5 keep their old shape.
+STRUCTURED_LABELS = frozenset(
+    {"Summary", "When does it happen", "Root cause", "Impact", "Technical evidence"}
+)
+LIST_MARKER_RE = re.compile(r"^(?:[-•*]|\d+\s*[.)])\s*")
 
 
 def _split_location(location: str) -> tuple[str | None, str | None]:
@@ -234,37 +264,73 @@ def _split_location(location: str) -> tuple[str | None, str | None]:
     return match.group("file"), match.group("lines")
 
 
-def _split_body(lines: list[str]) -> tuple[str, str]:
-    """Split a finding body into its failure and fix, verbatim.
+def _split_body(lines: list[str]) -> tuple[str, str, dict]:
+    """Split a finding body into its failure, fix and structured sections.
 
-    Only the labels and surrounding whitespace are removed; lines are joined
-    with one space so the text stays one string. A body with no labels (a
-    process finding) is all failure.
+    The strip is label-only: lines are joined with one space and nothing is
+    shortened or reworded. A body written before prompt v5 has no section
+    labels; it keeps the legacy split — everything up to `Fix:` is failure, a
+    body with neither label is all failure — and the third element is empty.
+    A body with any v5 label gains the section keys, with `failure` carrying
+    the Technical evidence (or, failing that, the other sections joined).
     """
     plain: list[str] = []
-    failure: list[str] = []
-    fix: list[str] = []
+    paragraphs = {"summary": [], "evidence": [], "fix": []}
+    lists: dict[str, list[str]] = {"when": [], "root_cause": [], "impact": []}
+    structured = False
     mode = "plain"
+
+    def add(text: str) -> None:
+        if not text:
+            return
+        if mode in LIST_MODES:
+            item = LIST_MARKER_RE.sub("", text).strip()
+            if not item:
+                return
+            lists[mode].append(item)
+        elif mode in paragraphs:
+            paragraphs[mode].append(text)
+
     for line in lines:
-        if line.startswith(FAILURE_LABEL):
-            mode = "failure"
-            remainder = line[len(FAILURE_LABEL):].strip()
-            if remainder:
-                failure.append(remainder)
-        elif line.startswith(FIX_LABEL):
-            mode = "fix"
-            remainder = line[len(FIX_LABEL):].strip()
-            if remainder:
-                fix.append(remainder)
-        elif mode == "failure":
-            failure.append(line)
-        elif mode == "fix":
-            fix.append(line)
-        else:
-            plain.append(line)
-    if not failure and not fix:
-        return " ".join(plain), ""
-    return " ".join(failure), " ".join(fix)
+        match = _section_label(line)
+        if match is None:
+            if mode in LIST_MODES and line:
+                # A marker starts a new item; anything else is a wrapped
+                # continuation of the item above it.
+                if lists[mode] and not LIST_MARKER_RE.match(line):
+                    lists[mode][-1] = f"{lists[mode][-1]} {line.strip()}"
+                else:
+                    add(line)
+            elif mode == "plain":
+                plain.append(line)
+            else:
+                add(line)
+            continue
+        mode = SECTION_MODE_BY_LABEL[match.group("name")]
+        if match.group("name") in STRUCTURED_LABELS:
+            structured = True
+        add(match.group("rest").strip())
+
+    if not structured:
+        if not paragraphs["evidence"] and not paragraphs["fix"]:
+            return " ".join(plain), "", {}
+        return " ".join(paragraphs["evidence"]), " ".join(paragraphs["fix"]), {}
+
+    summary = " ".join(paragraphs["summary"])
+    evidence = " ".join(paragraphs["evidence"])
+    fix = " ".join(paragraphs["fix"])
+    failure = evidence or " ".join(
+        part
+        for part in [summary, *lists["when"], *lists["root_cause"], *lists["impact"]]
+        if part
+    )
+    return failure, fix, {
+        "summary": summary,
+        "when": lists["when"],
+        "root_cause": lists["root_cause"],
+        "impact": lists["impact"],
+        "evidence": evidence,
+    }
 
 
 def parse_prose_findings(text: str) -> list[dict] | None:
@@ -295,18 +361,18 @@ def parse_prose_findings(text: str) -> list[dict] | None:
                 break
             if line:
                 body.append(line)
-        failure, fix = _split_body(body)
+        failure, fix, sections = _split_body(body)
 
-        findings.append(
-            {
-                "severity": match.group(1),
-                "file": file_name,
-                "lines": line_spec,
-                "title": match.group("title").strip(),
-                "failure": failure,
-                "fix": fix,
-            }
-        )
+        finding = {
+            "severity": match.group(1),
+            "file": file_name,
+            "lines": line_spec,
+            "title": match.group("title").strip(),
+            "failure": failure,
+            "fix": fix,
+        }
+        finding.update(sections)
+        findings.append(finding)
     return findings
 
 
@@ -356,6 +422,13 @@ def _first_sentence(value: str) -> str:
     return sentence or line
 
 
+def _text_list(value) -> list[str]:
+    """A list of stripped, non-empty strings; anything else becomes []."""
+    if not isinstance(value, list):
+        return []
+    return [text for text in (_text(item).strip() for item in value) if text]
+
+
 def _normalize_finding(item) -> dict | None:
     if not isinstance(item, dict):
         return None
@@ -375,7 +448,7 @@ def _normalize_finding(item) -> dict | None:
     lines_value = item.get("lines")
     lines = None if lines_value is None else _text(lines_value).strip() or None
 
-    return {
+    finding = {
         "severity": severity,
         "file": file_name,
         "lines": lines,
@@ -383,6 +456,15 @@ def _normalize_finding(item) -> dict | None:
         "failure": failure,
         "fix": _text(item.get("fix")).strip(),
     }
+    # Structured sections are optional: a payload without them keeps the
+    # pre-v5 shape, so old rows and old consumers read exactly as before.
+    for key in ("summary", "evidence"):
+        if key in item:
+            finding[key] = _text(item.get(key)).strip()
+    for key in ("when", "root_cause", "impact"):
+        if key in item:
+            finding[key] = _text_list(item.get(key))
+    return finding
 
 
 def _normalize_uat(value) -> list[str]:

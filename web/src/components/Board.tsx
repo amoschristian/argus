@@ -226,19 +226,9 @@ function PrRow({
         )}
 
         {done && !pr.stale && (
-          <>
-            <button type="button" class="button button--small" onClick={() => onViewReport(pr)}>
-              View report
-            </button>
-            <button
-              type="button"
-              class="button button--ghost button--small"
-              disabled={pending}
-              onClick={() => onSelfReview(pr, true)}
-            >
-              Re-run
-            </button>
-          </>
+          <button type="button" class="button button--small" onClick={() => onViewReport(pr)}>
+            View report
+          </button>
         )}
 
         {done && pr.stale && (
@@ -262,30 +252,15 @@ function PrRow({
         )}
 
         {failed && (
-          <button
-            type="button"
-            class="button button--primary button--small"
-            disabled={pending}
-            onClick={() => onSelfReview(pr, true)}
-          >
-            Re-run
+          <button type="button" class="button button--small" onClick={() => onViewReport(pr)}>
+            View report
           </button>
         )}
 
         {parseFailed && (
-          <>
-            <button type="button" class="button button--small" onClick={() => onViewReport(pr)}>
-              View report
-            </button>
-            <button
-              type="button"
-              class="button button--ghost button--small"
-              disabled={pending}
-              onClick={() => onSelfReview(pr, true)}
-            >
-              Re-run
-            </button>
-          </>
+          <button type="button" class="button button--small" onClick={() => onViewReport(pr)}>
+            View report
+          </button>
         )}
 
         <a

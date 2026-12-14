@@ -95,10 +95,11 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
       const result = await startReview(repo, prId, force)
       if (result.status === 200 && result.review) {
         setSelectedId(result.review.id)
+        setOlderRun(result.review)
       } else {
         setSelectedId(null)
+        setOlderRun(null)
       }
-      setOlderRun(null)
       await load(true)
     } catch (caught) {
       setActionError((caught as Error).message)
@@ -116,6 +117,16 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
         <button type="button" class="back" onClick={onBack}>
           ← Payroll PRs
         </button>
+        {run?.status === 'done' && !stale && (
+          <button
+            type="button"
+            class="button button--primary button--small"
+            disabled={pending}
+            onClick={() => void startRun(true)}
+          >
+            Re-run
+          </button>
+        )}
       </div>
 
       {error && !detail && (
@@ -264,7 +275,7 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
                   type="button"
                   class="button button--primary"
                   disabled={pending}
-                  onClick={() => void startRun(false)}
+                  onClick={() => void startRun(true)}
                 >
                   Re-run
                 </button>

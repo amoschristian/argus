@@ -19,7 +19,7 @@ interface SidebarProps {
 }
 
 const ITEMS: Array<{ value: StatusFilter; label: string; icon: typeof Inbox }> = [
-  { value: 'all', label: 'Open PRs', icon: Inbox },
+  { value: 'all', label: 'All tickets', icon: Inbox },
   { value: 'unreviewed', label: 'Unreviewed', icon: CircleDashed },
   { value: 'reviewed', label: 'Reviewed', icon: BadgeCheck },
   { value: 'high', label: 'High risk', icon: TriangleAlert },

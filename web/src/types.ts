@@ -88,6 +88,12 @@ export interface Finding {
   title: string
   failure: string | null
   fix: string | null
+  /** Prompt v5 sections; absent on runs written before them. */
+  summary?: string | null
+  when?: string[] | null
+  root_cause?: string[] | null
+  impact?: string[] | null
+  evidence?: string | null
 }
 
 export interface TicketGap {

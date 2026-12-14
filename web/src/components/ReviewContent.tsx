@@ -1,5 +1,6 @@
 import type { JSX } from 'preact'
 import { useEffect, useState } from 'preact/hooks'
+import { ChevronRight, Wrench } from 'lucide-preact'
 import type { Finding, ReviewDetail } from '../types'
 import { splitSentences } from '../lib/formatText'
 import {
@@ -51,18 +52,49 @@ export function RiskCard({ run }: { run: ReviewDetail }): JSX.Element {
 }
 
 export function FindingsPanel({ findings }: { findings: Finding[] }): JSX.Element {
+  const [open, setOpen] = useState<ReadonlySet<number>>(new Set())
+  const toggle = (index: number) =>
+    setOpen((current) => {
+      const next = new Set(current)
+      if (next.has(index)) next.delete(index)
+      else next.add(index)
+      return next
+    })
+  const allOpen = findings.length > 0 && findings.every((_, index) => open.has(index))
+
   return (
     <section class="panel">
       <div class="panel-head">
         <h2>Findings</h2>
-        <span class="panel-count mono">{findings.length}</span>
+        <div class="panel-head-side">
+          <span class="panel-count mono">{findings.length}</span>
+          {findings.length > 0 && (
+            <button
+              type="button"
+              class="button button--ghost button--small"
+              onClick={() =>
+                setOpen(
+                  allOpen ? new Set() : new Set(findings.map((_, index) => index)),
+                )
+              }
+            >
+              {allOpen ? 'Collapse all' : 'Expand all'}
+            </button>
+          )}
+        </div>
       </div>
       {findings.length === 0 ? (
         <p class="findings-empty">No Security, Critical or Major findings</p>
       ) : (
         <ul class="findings-list">
           {findings.map((finding, index) => (
-            <FindingRow finding={finding} key={`${finding.file ?? 'process'}:${index}`} />
+            <FindingRow
+              finding={finding}
+              index={index}
+              open={open.has(index)}
+              onToggle={() => toggle(index)}
+              key={`${finding.file ?? 'process'}:${index}`}
+            />
           ))}
         </ul>
       )}
@@ -70,31 +102,149 @@ export function FindingsPanel({ findings }: { findings: Finding[] }): JSX.Elemen
   )
 }
 
-function FindingRow({ finding }: { finding: Finding }): JSX.Element {
+function FindingRow({
+  finding,
+  index,
+  open,
+  onToggle,
+}: {
+  finding: Finding
+  index: number
+  open: boolean
+  onToggle: () => void
+}): JSX.Element {
   const tier = severityTier(finding.severity)
   const location = finding.file
     ? `${finding.file}${finding.lines ? `:${finding.lines}` : ''}`
     : 'process'
+  const summary = (finding.summary ?? '').trim()
+  const when = points(finding.when)
+  const rootCause = points(finding.root_cause)
+  const impact = points(finding.impact)
+  const evidence = (finding.evidence ?? '').trim() || (finding.failure ?? '').trim()
+  const structured = Boolean(summary || when.length || rootCause.length || impact.length)
   const failureSentences = splitSentences(finding.failure ?? '')
+  const evidenceSentences = splitSentences(evidence)
   const fixSentences = splitSentences(finding.fix ?? '')
+  const locations = evidenceLocations(evidence)
+  // v6 findings carry `path:lines` refs inside Root cause, so the Locations strip
+  // would only repeat them. v5 findings have ref-free Root cause and still need it.
+  const hasInlineRefs = evidenceLocations(rootCause.join(' ')).length > 0
   return (
-    <li class="finding">
-      <span class={`sev sev--${tier}`}>{finding.severity || 'Other'}</span>
-      <p class="finding-title">{finding.title}</p>
-      <p class="finding-location">{location}</p>
-      {failureSentences.length > 0 && (
-        <div class="finding-failure">
-          <SentenceBlocks sentences={failureSentences} />
-        </div>
-      )}
-      {fixSentences.length > 0 && (
-        <div class="finding-fix">
-          <p class="finding-fix-label">Fix</p>
-          <SentenceBlocks sentences={fixSentences} />
+    <li class={`finding${open ? ' is-open' : ''}`}>
+      <button
+        type="button"
+        class="finding-toggle"
+        aria-expanded={open}
+        aria-controls={`finding-body-${index}`}
+        onClick={onToggle}
+      >
+        <span class="finding-num mono">#{index + 1}</span>
+        <span class={`sev sev--${tier}`}>{finding.severity || 'Other'}</span>
+        <span class="finding-title">{finding.title || 'Untitled finding'}</span>
+        <span class="finding-location" title={location}>
+          {location}
+        </span>
+        <ChevronRight class="finding-caret" aria-hidden="true" />
+      </button>
+      {open && (
+        <div class="finding-body" id={`finding-body-${index}`}>
+          {structured ? (
+            <>
+              {summary && (
+                <section class="finding-section">
+                  <p class="finding-section-label">Summary</p>
+                  <p class="finding-summary-text">
+                    <InlineText text={summary} />
+                  </p>
+                </section>
+              )}
+              {when.length > 0 && (
+                <section class="finding-section">
+                  <p class="finding-section-title">When does it happen?</p>
+                  <ul class="finding-points">
+                    {when.map((item, position) => (
+                      <li key={position}>
+                        <InlineText text={item} />
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {rootCause.length > 0 && (
+                <section class="finding-section">
+                  <p class="finding-section-title">Root cause</p>
+                  <ol class="finding-points">
+                    {rootCause.map((item, position) => (
+                      <li key={position}>
+                        <InlineText text={item} />
+                      </li>
+                    ))}
+                  </ol>
+                </section>
+              )}
+              {impact.length > 0 && (
+                <section class="finding-section">
+                  <p class="finding-section-title">Impact</p>
+                  <ul class="finding-points">
+                    {impact.map((item, position) => (
+                      <li key={position}>
+                        <InlineText text={item} />
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {locations.length > 0 && !hasInlineRefs && (
+                <section class="finding-section">
+                  <p class="finding-section-label">Locations</p>
+                  <p class="finding-locations mono">{locations.join(' · ')}</p>
+                </section>
+              )}
+              {evidenceSentences.length > 0 && (
+                <details class="finding-evidence">
+                  <summary>Technical evidence</summary>
+                  <div class="finding-failure">
+                    <SentenceBlocks sentences={evidenceSentences} />
+                  </div>
+                </details>
+              )}
+            </>
+          ) : (
+            failureSentences.length > 0 && (
+              <div class="finding-failure">
+                <SentenceBlocks sentences={failureSentences} />
+              </div>
+            )
+          )}
+          {fixSentences.length > 0 && (
+            <div class="finding-fix">
+              <p class="finding-fix-label">
+                <Wrench aria-hidden="true" />
+                Fix
+              </p>
+              <SentenceBlocks sentences={fixSentences} />
+            </div>
+          )}
         </div>
       )}
     </li>
   )
+}
+
+function points(items: Finding['when']): string[] {
+  return (items ?? []).map((item) => item.trim()).filter(Boolean)
+}
+
+/**
+ * Pulls `path/to/file.ext:line[-line]` references out of evidence prose so they
+ * can be shown next to the collapsed technical evidence. Order is first-seen.
+ */
+function evidenceLocations(text: string): string[] {
+  if (!text) return []
+  const found = text.match(/[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+:\d+(?:[-,]\d+)*/g)
+  if (!found) return []
+  return [...new Set(found)]
 }
 
 function SentenceBlocks({ sentences }: { sentences: string[] }): JSX.Element {
@@ -109,17 +259,43 @@ function SentenceBlocks({ sentences }: { sentences: string[] }): JSX.Element {
   )
 }
 
-/** Renders backtick spans as <code>; an unmatched backtick stays literal. */
+const LOCATION_SOURCE = String.raw`[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+:\d+(?:[-,]\d+)*`
+const LOCATION_EXACT = new RegExp(`^${LOCATION_SOURCE}$`)
+const LOCATION_SPLIT = new RegExp(`(${LOCATION_SOURCE})`)
+
+/**
+ * Renders backtick spans as highlighted methods/snippets; an unmatched backtick
+ * stays literal. Bare `path/file.ext:line` references (which the model writes in
+ * parentheses) are lifted into their own location pill so a reader can spot them.
+ */
 function InlineText({ text }: { text: string }): JSX.Element {
   return (
     <>
-      {text.split(/(`[^`]+`)/g).map((part, index) =>
-        part.length > 1 && part.startsWith('`') && part.endsWith('`') ? (
-          <code key={index}>{part.slice(1, -1)}</code>
-        ) : (
-          <span key={index}>{part}</span>
-        ),
-      )}
+      {text.split(/(`[^`]+`)/g).map((part, index) => {
+        if (part.length > 1 && part.startsWith('`') && part.endsWith('`')) {
+          const inner = part.slice(1, -1)
+          return LOCATION_EXACT.test(inner) ? (
+            <span class="finding-loc" key={`span-${index}`}>
+              {inner}
+            </span>
+          ) : (
+            <code key={`span-${index}`}>{inner}</code>
+          )
+        }
+        return (
+          <span key={`text-${index}`}>
+            {part.split(LOCATION_SPLIT).map((chunk, chunkIndex) =>
+              LOCATION_EXACT.test(chunk) ? (
+                <span class="finding-loc" key={`loc-${index}-${chunkIndex}`}>
+                  {chunk}
+                </span>
+              ) : (
+                <span key={`txt-${index}-${chunkIndex}`}>{chunk}</span>
+              ),
+            )}
+          </span>
+        )
+      })}
     </>
   )
 }
