@@ -34,6 +34,8 @@ export interface PullRequest {
   title: string
   author: string
   state: string
+  payroll: boolean
+  draft: boolean
   source_branch: string
   destination_branch: string
   source_commit: string
@@ -134,4 +136,7 @@ export interface PullRequestDetail extends PullRequest {
   latest_review: ReviewDetail | null
 }
 
-export type StatusFilter = 'all' | 'unreviewed' | 'reviewed' | 'high'
+export type ScopeFilter = 'all' | 'payroll'
+export type ReviewFilter = 'all' | 'unreviewed' | 'reviewed'
+export type RiskFilter = 'all' | RiskLevel
+export type TargetFilter = 'all' | 'uat' | 'release' | 'other'

@@ -1,6 +1,14 @@
 import type { JSX } from 'preact'
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks'
-import type { PullRequest, Status, StatusFilter } from './types'
+import type {
+  PullRequest,
+  ReviewFilter,
+  RiskFilter,
+  RiskLevel,
+  ScopeFilter,
+  Status,
+  TargetFilter,
+} from './types'
 import { getPullRequests, getStatus, refreshPolls, startReview } from './lib/api'
 import { groupPullRequests, repoName, ticketOf } from './lib/payrollGroups'
 import { Sidebar } from './components/Sidebar'
@@ -16,6 +24,14 @@ function isUnreviewed(pr: PullRequest): boolean {
   )
 }
 
+/** The release channel a PR targets, by its exact destination branch. */
+function targetOf(pr: PullRequest): Exclude<TargetFilter, 'all'> {
+  const branch = (pr.destination_branch ?? '').trim().toLowerCase()
+  if (branch === 'uat') return 'uat'
+  if (branch === 'release') return 'release'
+  return 'other'
+}
+
 export function App(): JSX.Element {
   const [prs, setPrs] = useState<PullRequest[] | null>(null)
   const [status, setStatus] = useState<Status | null>(null)
@@ -23,7 +39,10 @@ export function App(): JSX.Element {
   const [error, setError] = useState('')
   const [refreshing, setRefreshing] = useState(false)
 
-  const [filter, setFilter] = useState<StatusFilter>('all')
+  const [scope, setScope] = useState<ScopeFilter>('all')
+  const [review, setReview] = useState<ReviewFilter>('all')
+  const [risk, setRisk] = useState<RiskFilter>('all')
+  const [target, setTarget] = useState<TargetFilter>('all')
   const [repo, setRepo] = useState('all')
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState<string[]>([])
@@ -63,17 +82,27 @@ export function App(): JSX.Element {
 
   const counts = useMemo(() => {
     const allGroups = groupPullRequests(prs ?? [])
+    const riskCount = (level: RiskLevel) =>
+      allGroups.filter((group) =>
+        group.prs.some(
+          (pr) => pr.review_status === 'done' && pr.risk_effective === level && !pr.stale,
+        ),
+      ).length
+    const targetCount = (kind: Exclude<TargetFilter, 'all'>) =>
+      allGroups.filter((group) => group.prs.some((pr) => targetOf(pr) === kind)).length
     return {
       all: allGroups.length,
+      payroll: allGroups.filter((group) => group.prs.some((pr) => pr.payroll)).length,
       unreviewed: allGroups.filter((group) => group.prs.some(isUnreviewed)).length,
       reviewed: allGroups.filter((group) =>
         group.prs.some((pr) => pr.review_status === 'done'),
       ).length,
-      high: allGroups.filter((group) =>
-        group.prs.some(
-          (pr) => pr.review_status === 'done' && pr.risk_effective === 'High' && !pr.stale,
-        ),
-      ).length,
+      high: riskCount('High'),
+      medium: riskCount('Medium'),
+      low: riskCount('Low'),
+      uat: targetCount('uat'),
+      release: targetCount('release'),
+      other: targetCount('other'),
     }
   }, [prs])
 
@@ -87,21 +116,23 @@ export function App(): JSX.Element {
   const visible = useMemo(() => {
     const text = query.trim().toLowerCase()
     return (prs ?? []).filter((pr) => {
-      if (filter === 'unreviewed' && !isUnreviewed(pr)) return false
-      if (filter === 'reviewed' && pr.review_status !== 'done') return false
+      if (scope === 'payroll' && !pr.payroll) return false
+      if (review === 'unreviewed' && !isUnreviewed(pr)) return false
+      if (review === 'reviewed' && pr.review_status !== 'done') return false
       if (
-        filter === 'high' &&
-        !(pr.review_status === 'done' && pr.risk_effective === 'High' && !pr.stale)
+        risk !== 'all' &&
+        !(pr.review_status === 'done' && pr.risk_effective === risk && !pr.stale)
       ) {
         return false
       }
+      if (target !== 'all' && targetOf(pr) !== target) return false
       if (repo !== 'all' && repoName(pr.repo) !== repo) return false
       if (!text) return true
       return [pr.title, pr.author, pr.repo, String(pr.pr_id), ticketOf(pr) ?? ''].some((value) =>
         value.toLowerCase().includes(text),
       )
     })
-  }, [prs, filter, repo, query])
+  }, [prs, scope, review, risk, target, repo, query])
 
   const groups = useMemo(() => groupPullRequests(visible), [visible])
 
@@ -148,11 +179,26 @@ export function App(): JSX.Element {
   return (
     <div class="shell">
       <Sidebar
-        filter={filter}
+        scope={scope}
+        review={review}
+        risk={risk}
+        target={target}
         counts={counts}
         status={status}
-        onFilter={(next) => {
-          setFilter(next)
+        onScope={(next) => {
+          setScope(next)
+          setReport(null)
+        }}
+        onReview={(next) => {
+          setReview(next)
+          setReport(null)
+        }}
+        onRisk={(next) => {
+          setRisk(next)
+          setReport(null)
+        }}
+        onTarget={(next) => {
+          setTarget(next)
           setReport(null)
         }}
       />

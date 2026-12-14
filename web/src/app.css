@@ -126,6 +126,17 @@ pre {
   border-top: 1px solid var(--line);
 }
 
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav-divider {
+  margin: 8px 4px;
+  border-top: 1px solid var(--line);
+}
+
 .nav-item {
   display: flex;
   align-items: center;
@@ -522,6 +533,11 @@ pre {
   align-items: center;
 }
 
+.group-author {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
 .group-chip {
   padding: 1px 6px;
   border: 1px solid var(--line);
@@ -585,6 +601,12 @@ pre {
 .pr-id {
   font-size: 11.5px;
   color: var(--ink-2);
+}
+
+.pr-author {
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
 }
 
 .pr-branches {

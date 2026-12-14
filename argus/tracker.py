@@ -1,9 +1,9 @@
-"""Payroll pull-request tracker — surfaces the pull requests that touch payroll.
+"""Pull-request tracker — keeps every open pull request and flags the payroll ones.
 
-Argus watches three Bitbucket repositories and keeps the ones that are payroll.
-The question it answers for the board: is anything payroll-related about to go
-into the release? Open pull requests only — once one is merged it has shipped,
-and the board filters to OPEN.
+Argus watches three Bitbucket repositories and keeps every open pull request,
+payroll or not, draft or not. The question it answers for the board: what is
+about to go into the release, and which of it is payroll? Open pull requests
+only — once one is merged it has shipped, and the board filters to OPEN.
 
 Two ways a pull request is judged payroll, cheapest first:
 
@@ -17,9 +17,9 @@ Two ways a pull request is judged payroll, cheapest first:
          shared employee model, say — and this is what catches it.
 
 A row is re-evaluated only when the source commit changes; a comment or a label
-moving `updated_on` costs no API call. Drafts are excluded: a draft is not
-going in yet, so it adds no row, and one that turns draft loses its row and its
-cached verdict.
+moving `updated_on` costs no API call. Non-payroll and draft rows stay in the
+table with their flags, so the board can show them and the payroll filter can
+hide them.
 
 The token is the Bitbucket access token used by git, read from
 BITBUCKET_TOKEN or the token file the SSH setup already keeps. Without one the
@@ -259,25 +259,13 @@ class Tracker:
         for pr in pull_requests:
             pr["_repo"] = repo.name
             if pr.get("state") == "OPEN":
-                if pr.get("draft"):
-                    if self._drop_draft(repo, pr):
-                        changed += 1
-                elif await self._inspect(client, repo, pr, settings):
+                # Drafts are tracked too; the board marks them, the payroll
+                # filter's default still leaves them out.
+                if await self._inspect(client, repo, pr, settings):
                     changed += 1
             elif self._close(repo, pr):
                 changed += 1
         return changed
-
-    def _drop_draft(self, repo: Repo, pr: dict) -> bool:
-        """A draft is not going in yet, so it does not belong on the board.
-
-        The cached verdict goes with the row: when the draft is published the
-        same commit must be judged again, or it would never come back.
-        """
-        if not self.database.delete_pull_request(repo.name, pr["id"]):
-            return False
-        self.database.delete_payroll_check(repo.name, pr["id"])
-        return True
 
     def _close(self, repo: Repo, pr: dict) -> bool:
         """Apply a tracked pull request's exit from the open list.
@@ -347,11 +335,22 @@ class Tracker:
     async def _inspect(
         self, client: httpx.AsyncClient, repo: Repo, pr: dict, settings: TrackerSettings
     ) -> bool:
-        """Judge one pull request and store it when it is payroll."""
+        """Judge one pull request and store it, payroll or not."""
         commit = ((pr.get("source") or {}).get("commit") or {}).get("hash") or ""
-        if commit and self.database.get_payroll_check(repo.name, pr["id"], commit) is not None:
+        check = (
+            self.database.get_payroll_check(repo.name, pr["id"], commit)
+            if commit
+            else None
+        )
+        # A cached verdict only short-circuits when it also has a row to update.
+        # Verdicts from before rows were kept for every open PR have no row
+        # (the old code deleted or skipped non-payroll ones), so they must fall
+        # through and be re-judged once to store the row.
+        row_exists = self.database.get_pull_request(repo.name, pr["id"]) is not None
+        if check is not None and row_exists:
             # This exact code has already been judged. Refresh the metadata and
-            # spend no API call on the diff or the model.
+            # spend no API call on the diff or the model. The flags can still
+            # flip, though: a draft can be published on the same commit.
             self.database.touch_pull_request(
                 repo=repo.name,
                 pr_id=pr["id"],
@@ -359,6 +358,8 @@ class Tracker:
                 author=((pr.get("author") or {}).get("display_name")) or "",
                 state=pr.get("state") or "",
                 updated_on=pr.get("updated_on") or "",
+                payroll=check.payroll,
+                draft=bool(pr.get("draft")),
             )
             return False
 
@@ -380,11 +381,9 @@ class Tracker:
             payroll=verdict.payroll,
             jev_payroll=probability,
         )
-        if not verdict.payroll:
-            # A force-push can take payroll files back out of a PR that was on
-            # the board. The row goes with them.
-            return self.database.delete_pull_request(repo.name, pr["id"])
 
+        # A non-payroll row is kept with payroll=0: the board shows every open
+        # PR, and a force-push may take payroll files back out or put them in.
         return self.database.upsert_pull_request(
             repo=repo.name,
             pr_id=pr["id"],
@@ -402,5 +401,7 @@ class Tracker:
             matched_paths=verdict.paths,
             matched_terms=verdict.terms,
             reason=verdict.reason,
-            jev_payroll=verdict.jev_payroll,
+            jev_payroll=verdict.jev_payroll if verdict.payroll else probability,
+            payroll=verdict.payroll,
+            draft=bool(pr.get("draft")),
         )

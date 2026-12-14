@@ -34,7 +34,7 @@ export function getStatus(): Promise<Status> {
 }
 
 export function getPullRequests(): Promise<PullRequest[]> {
-  return getJson<PullRequest[]>('/api/prs')
+  return getJson<PullRequest[]>('/api/prs?scope=all')
 }
 
 export function getPullRequest(repo: string, prId: number): Promise<PullRequestDetail> {

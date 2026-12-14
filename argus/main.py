@@ -160,6 +160,8 @@ def _pull_request_payload(pr: PullRequest, reviews: list[Review]) -> dict:
         "title": pr.title,
         "author": pr.author,
         "state": pr.state,
+        "payroll": pr.payroll,
+        "draft": pr.draft,
         "source_branch": pr.source_branch,
         "destination_branch": pr.destination_branch,
         "source_commit": pr.source_commit,
@@ -199,8 +201,22 @@ async def api_status():
 
 
 @app.get("/api/prs")
-async def api_prs():
-    pull_requests = database.get_pull_requests()
+async def api_prs(scope: str = "payroll"):
+    """Open pull requests: the payroll set by default, or `scope=all` for the board.
+
+    Birdeye polls this with no parameters, so the default must keep meaning
+    payroll, non-draft only.
+    """
+    if scope == "all":
+        pull_requests = database.get_pull_requests(
+            payroll_only=False, include_drafts=True
+        )
+    elif scope == "payroll":
+        pull_requests = database.get_pull_requests()
+    else:
+        raise HTTPException(
+            status_code=400, detail="scope must be 'payroll' or 'all'"
+        )
     return [
         _pull_request_payload(pr, database.get_reviews(pr.repo, pr.pr_id))
         for pr in pull_requests

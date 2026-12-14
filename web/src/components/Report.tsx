@@ -115,7 +115,7 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
     <div class="report">
       <div class="report-bar">
         <button type="button" class="back" onClick={onBack}>
-          ← Payroll PRs
+          ← Pull requests
         </button>
         {run?.status === 'done' && !stale && (
           <button

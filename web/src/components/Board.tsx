@@ -26,6 +26,11 @@ function prKey(pr: PullRequest): string {
   return `${pr.repo}:${pr.pr_id}`
 }
 
+/** The people on a group's pull requests, once each, in group order. */
+function uniqueAuthors(prs: PullRequest[]): string[] {
+  return Array.from(new Set(prs.map((pr) => pr.author).filter(Boolean)))
+}
+
 export function Board({
   groups,
   expanded,
@@ -56,7 +61,7 @@ export function Board({
 
         {!error && !loading && groups.length === 0 && (
           <div class="state">
-            <p class="state-title">{totalPrs === 0 ? 'No payroll pull requests' : 'No results'}</p>
+            <p class="state-title">{totalPrs === 0 ? 'No pull requests' : 'No results'}</p>
           </div>
         )}
 
@@ -102,6 +107,7 @@ function GroupRow({
   onViewReport: (pr: PullRequest) => void
 }): JSX.Element {
   const files = group.prs.reduce((total, pr) => total + pr.file_count, 0)
+  const authors = uniqueAuthors(group.prs)
   const ticketPrefix = group.ticket ? `${group.ticket}:` : ''
   const displayTitle = ticketPrefix && group.title.startsWith(ticketPrefix)
     ? group.title.slice(ticketPrefix.length).trim()
@@ -122,12 +128,16 @@ function GroupRow({
               {displayTitle}
             </span>
           </span>
+          {authors.length > 0 && (
+            <span class="group-author">by {authors.join(', ')}</span>
+          )}
           <span class="group-sub">
             {group.prs.map((pr) => (
               <span class="group-chip mono" key={prKey(pr)}>
                 {repoName(pr.repo)} #{pr.pr_id}
               </span>
             ))}
+            {group.prs.some((pr) => pr.draft) && <span class="group-chip">Draft</span>}
             <span class="group-chip">{files} files</span>
           </span>
         </span>
@@ -189,6 +199,7 @@ function PrRow({
       <div class="pr-main">
         <span class="pr-repo mono">{repoName(pr.repo)}</span>
         <span class="pr-id mono">#{pr.pr_id}</span>
+        {pr.author && <span class="pr-author">by {pr.author}</span>}
         <span class="pr-branches mono" title={`${pr.source_branch} → ${pr.destination_branch}`}>
           {pr.source_branch} → {pr.destination_branch}
         </span>
@@ -197,6 +208,7 @@ function PrRow({
           {relativeTime(pr.updated_on)}
         </span>
         <PrChip pr={pr} />
+        {pr.draft && <span class="group-chip">Draft</span>}
         {error && <span class="pr-error">{error}</span>}
       </div>
 

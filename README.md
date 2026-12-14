@@ -3,12 +3,14 @@
 Payroll pull-request board for three Bitbucket repositories
 (`theomarshal/yuvohub`, `theomarshal/yuvo-web`, `theomarshal/hreasily-yii`).
 
-It polls Bitbucket, decides which open pull requests touch payroll — changed
-paths against per-repo `pathPatterns`, then title/description/branch against
-`keywords`, then Jev (`typesafe/jev`) for what the rules miss — and serves them
-over a small JSON API. A pull request can then be self-reviewed on demand: the
-`reviewer` agent runs read-only in a detached worktree and Argus stores its
-report and the structured summary the board counts.
+It polls Bitbucket, keeps every open pull request — draft or not — and decides
+which ones touch payroll: changed paths against per-repo `pathPatterns`, then
+title/description/branch against `keywords`, then Jev (`typesafe/jev`) for what
+the rules miss. It serves them over a small JSON API. The board shows all open
+pull requests; the API's default is the payroll, non-draft subset. A pull
+request can then be self-reviewed on demand: the `reviewer` agent runs
+read-only in a detached worktree and Argus stores its report and the structured
+summary the board counts.
 
 ## Run
 
@@ -39,7 +41,7 @@ again. `config.json` is read once at import too.
 | Endpoint | What it returns |
 |---|---|
 | `GET /api/status` | repo list, last poll time, open count, and the in-flight review (`false` or its id, repo, PR and stage) |
-| `GET /api/prs` | open payroll pull requests, newest first, with the review summary for the current commit |
+| `GET /api/prs` | open pull requests, newest first, with the review summary for the current commit. Default is payroll, non-draft only (what Birdeye polls); `?scope=all` returns every open pull request, drafts and non-payroll included (what the board uses) |
 | `GET /api/prs/{workspace}/{repo}/{pr_id}` | one pull request, its review run history, and the full `latest_review` |
 | `GET /api/reviews/{review_id}` | one review run in full, for a run other than the latest |
 | `POST /api/prs/{workspace}/{repo}/{pr_id}/review` | queue a review (`{"force": true}` re-runs a finished commit). 202 queued, 200 already reviewed, 409 already running |

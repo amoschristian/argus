@@ -20,7 +20,7 @@ DB_PATH = Path(__file__).resolve().parent.parent / "argus.db"
 
 @dataclass
 class PullRequest:
-    """One pull request the tracker decided is payroll, plus why it decided that."""
+    """One open pull request the tracker saw, and why it judged it payroll."""
 
     id: int
     repo: str
@@ -28,6 +28,8 @@ class PullRequest:
     title: str
     author: str
     state: str
+    payroll: bool  # False rows are kept so the board can show every open PR
+    draft: bool
     source_branch: str
     destination_branch: str
     source_commit: str
@@ -103,8 +105,9 @@ class Database:
         assert self._conn is not None
         self._conn.executescript(
             """
-            -- Every pull request currently judged payroll. Merged and declined
-            -- rows stay: the board reads OPEN only, the row is the record.
+            -- Every open pull request the tracker has seen, with the payroll
+            -- verdict. Merged and declined rows stay: the board reads OPEN
+            -- only, the row is the record.
             CREATE TABLE IF NOT EXISTS pull_requests (
                 id INTEGER PRIMARY KEY,
                 repo TEXT NOT NULL,
@@ -112,6 +115,8 @@ class Database:
                 title TEXT NOT NULL DEFAULT '',
                 author TEXT NOT NULL DEFAULT '',
                 state TEXT NOT NULL DEFAULT '',
+                payroll INTEGER NOT NULL DEFAULT 0,
+                draft INTEGER NOT NULL DEFAULT 0,
                 source_branch TEXT NOT NULL DEFAULT '',
                 destination_branch TEXT NOT NULL DEFAULT '',
                 source_commit TEXT NOT NULL DEFAULT '',
@@ -197,6 +202,23 @@ class Database:
             self._conn.execute(
                 "ALTER TABLE reviews ADD COLUMN tokens_json TEXT NOT NULL DEFAULT ''"
             )
+        # The all-PRs board lands after the payroll-only one, so both flags are
+        # added in place. Every pre-existing row got there by being judged
+        # payroll, and drafts were never stored, so payroll backfills to 1 and
+        # draft keeps its 0 default.
+        pr_columns = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(pull_requests)")
+        }
+        if "payroll" not in pr_columns:
+            self._conn.execute(
+                "ALTER TABLE pull_requests ADD COLUMN payroll INTEGER NOT NULL DEFAULT 0"
+            )
+            self._conn.execute("UPDATE pull_requests SET payroll=1")
+        if "draft" not in pr_columns:
+            self._conn.execute(
+                "ALTER TABLE pull_requests ADD COLUMN draft INTEGER NOT NULL DEFAULT 0"
+            )
         self._conn.commit()
 
     # ── Pull requests ──────────────────────────────────────────────
@@ -209,6 +231,8 @@ class Database:
             title=row["title"],
             author=row["author"],
             state=row["state"],
+            payroll=bool(row["payroll"]),
+            draft=bool(row["draft"]),
             source_branch=row["source_branch"],
             destination_branch=row["destination_branch"],
             source_commit=row["source_commit"],
@@ -222,19 +246,36 @@ class Database:
             created_at=row["created_at"],
         )
 
-    def get_pull_requests(self, limit: int = 200) -> list[PullRequest]:
-        """The board: open work only, newest first."""
+    def get_pull_requests(
+        self,
+        limit: int = 200,
+        *,
+        payroll_only: bool = True,
+        include_drafts: bool = False,
+    ) -> list[PullRequest]:
+        """Open work, newest first.
+
+        The defaults are the Birdeye contract — payroll, non-draft only. The
+        board asks for everything with both switches off.
+        """
+        clauses = ["state='OPEN'"]
+        if payroll_only:
+            clauses.append("payroll=1")
+        if not include_drafts:
+            clauses.append("draft=0")
         conn = self._connect()
         rows = conn.execute(
-            "SELECT * FROM pull_requests WHERE state='OPEN' "
+            f"SELECT * FROM pull_requests WHERE {' AND '.join(clauses)} "
             "ORDER BY updated_on DESC LIMIT ?",
             (limit,),
         ).fetchall()
         return [self._row_to_pull_request(row) for row in rows]
 
     def count_open(self) -> int:
+        """Open payroll pull requests — the same set the default API returns."""
         row = self._connect().execute(
-            "SELECT COUNT(*) AS count FROM pull_requests WHERE state='OPEN'"
+            "SELECT COUNT(*) AS count FROM pull_requests "
+            "WHERE state='OPEN' AND payroll=1 AND draft=0"
         ).fetchone()
         return int(row["count"]) if row else 0
 
@@ -262,8 +303,10 @@ class Database:
         matched_terms: list[str],
         reason: str,
         jev_payroll: float | None,
+        payroll: bool,
+        draft: bool,
     ) -> bool:
-        """Insert or refresh a payroll pull request. True when the code changed."""
+        """Insert or refresh an open pull request. True when the code changed."""
         conn = self._connect()
         existing = conn.execute(
             "SELECT source_commit FROM pull_requests WHERE repo=? AND pr_id=?",
@@ -274,27 +317,28 @@ class Database:
         if existing is None:
             conn.execute(
                 "INSERT INTO pull_requests (repo, pr_id, title, author, state, "
-                "source_branch, destination_branch, url, source_commit, updated_on, "
-                "file_count, matched_paths, matched_terms, reason, jev_payroll, "
-                "created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "payroll, draft, source_branch, destination_branch, url, source_commit, "
+                "updated_on, file_count, matched_paths, matched_terms, reason, "
+                "jev_payroll, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
-                    repo, pr_id, title, author, state, source_branch,
-                    destination_branch, url, source_commit, updated_on, file_count,
-                    paths, terms, reason, jev_payroll, time.time(),
+                    repo, pr_id, title, author, state, 1 if payroll else 0,
+                    1 if draft else 0, source_branch, destination_branch, url,
+                    source_commit, updated_on, file_count, paths, terms, reason,
+                    jev_payroll, time.time(),
                 ),
             )
             conn.commit()
             return True
 
         conn.execute(
-            "UPDATE pull_requests SET title=?, author=?, state=?, source_branch=?, "
-            "destination_branch=?, url=?, source_commit=?, updated_on=?, file_count=?, "
-            "matched_paths=?, matched_terms=?, reason=?, jev_payroll=? "
+            "UPDATE pull_requests SET title=?, author=?, state=?, payroll=?, draft=?, "
+            "source_branch=?, destination_branch=?, url=?, source_commit=?, updated_on=?, "
+            "file_count=?, matched_paths=?, matched_terms=?, reason=?, jev_payroll=? "
             "WHERE repo=? AND pr_id=?",
             (
-                title, author, state, source_branch, destination_branch, url,
-                source_commit, updated_on, file_count, paths, terms, reason,
-                jev_payroll, repo, pr_id,
+                title, author, state, 1 if payroll else 0, 1 if draft else 0,
+                source_branch, destination_branch, url, source_commit, updated_on,
+                file_count, paths, terms, reason, jev_payroll, repo, pr_id,
             ),
         )
         conn.commit()
@@ -309,13 +353,18 @@ class Database:
         author: str,
         state: str,
         updated_on: str,
+        payroll: bool,
+        draft: bool,
     ) -> None:
         """Refresh metadata for a commit already judged — no re-inspection."""
         conn = self._connect()
         conn.execute(
-            "UPDATE pull_requests SET title=?, author=?, state=?, updated_on=? "
-            "WHERE repo=? AND pr_id=?",
-            (title, author, state, updated_on, repo, pr_id),
+            "UPDATE pull_requests SET title=?, author=?, state=?, updated_on=?, "
+            "payroll=?, draft=? WHERE repo=? AND pr_id=?",
+            (
+                title, author, state, updated_on, 1 if payroll else 0,
+                1 if draft else 0, repo, pr_id,
+            ),
         )
         conn.commit()
 
@@ -323,14 +372,15 @@ class Database:
         """Record that a tracked pull request merged or was declined."""
         conn = self._connect()
         cursor = conn.execute(
-            "UPDATE pull_requests SET state=? WHERE repo=? AND pr_id=? AND state<>?",
+            "UPDATE pull_requests SET state=?, draft=0 "
+            "WHERE repo=? AND pr_id=? AND state<>?",
             (state, repo, pr_id, state),
         )
         conn.commit()
         return cursor.rowcount > 0
 
     def delete_pull_request(self, repo: str, pr_id: int) -> bool:
-        """A draft, or a commit that took the payroll files back out."""
+        """Drop a row a caller no longer wants tracked."""
         conn = self._connect()
         cursor = conn.execute(
             "DELETE FROM pull_requests WHERE repo=? AND pr_id=?", (repo, pr_id)

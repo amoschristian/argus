@@ -23,7 +23,7 @@ export function Topbar({
   return (
     <header class="topbar">
       <div class="topbar-title">
-        <h1>Payroll PRs</h1>
+        <h1>Pull requests</h1>
       </div>
 
       <div class="topbar-actions">
