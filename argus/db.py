@@ -1,0 +1,522 @@
+"""SQLite storage for Argus: tracked pull requests, payroll verdicts, review runs.
+
+One connection is shared for the life of the process. All access happens on the
+event loop today; `check_same_thread` is off so Unit 2's runner — which waits on
+subprocesses and may learn a review's outcome from a worker — does not trip the
+guard.
+"""
+
+import json
+import logging
+import sqlite3
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+DB_PATH = Path(__file__).resolve().parent.parent / "argus.db"
+
+
+@dataclass
+class PullRequest:
+    """One pull request the tracker decided is payroll, plus why it decided that."""
+
+    id: int
+    repo: str
+    pr_id: int
+    title: str
+    author: str
+    state: str
+    source_branch: str
+    destination_branch: str
+    source_commit: str
+    url: str
+    updated_on: str
+    file_count: int
+    matched_paths: list[str]
+    matched_terms: list[str]
+    reason: str  # "path" (rule), "summary" (rule) or "jev" (model)
+    jev_payroll: float | None
+    created_at: float
+
+
+@dataclass
+class PayrollCheck:
+    """The verdict for one source commit, so it is never judged twice."""
+
+    repo: str
+    pr_id: int
+    source_commit: str
+    payroll: bool
+    jev_payroll: float | None
+    checked_at: float
+
+
+@dataclass
+class Review:
+    """One self-review run. Written by Unit 2, read by the board."""
+
+    id: int
+    repo: str
+    pr_id: int
+    source_commit: str
+    run_no: int
+    status: str
+    stage: str
+    prompt_version: int | None
+    model: str
+    started_at: float | None
+    finished_at: float | None
+    duration_sec: float | None
+    risk_model: str
+    risk_effective: str
+    risk_reason: str
+    uat_json: str
+    findings_json: str
+    findings_source: str
+    ticket_gaps_json: str
+    tests: str
+    not_verified: str
+    cost_usd: float | None  # NULL = the run's cost was never recorded
+    tokens_json: str
+    result_text: str
+    error: str
+    created_at: float
+
+
+class Database:
+    def __init__(self, path: str | Path = DB_PATH):
+        self._path = str(path)
+        self._conn: sqlite3.Connection | None = None
+
+    def _connect(self) -> sqlite3.Connection:
+        if self._conn is None:
+            self._conn = sqlite3.connect(self._path, check_same_thread=False)
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA foreign_keys=ON")
+            self._init_schema()
+        return self._conn
+
+    def _init_schema(self) -> None:
+        assert self._conn is not None
+        self._conn.executescript(
+            """
+            -- Every pull request currently judged payroll. Merged and declined
+            -- rows stay: the board reads OPEN only, the row is the record.
+            CREATE TABLE IF NOT EXISTS pull_requests (
+                id INTEGER PRIMARY KEY,
+                repo TEXT NOT NULL,
+                pr_id INTEGER NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                author TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL DEFAULT '',
+                source_branch TEXT NOT NULL DEFAULT '',
+                destination_branch TEXT NOT NULL DEFAULT '',
+                source_commit TEXT NOT NULL DEFAULT '',
+                url TEXT NOT NULL DEFAULT '',
+                updated_on TEXT NOT NULL DEFAULT '',
+                file_count INTEGER NOT NULL DEFAULT 0,
+                matched_paths TEXT NOT NULL DEFAULT '[]',
+                matched_terms TEXT NOT NULL DEFAULT '[]',
+                reason TEXT NOT NULL DEFAULT '',
+                jev_payroll REAL,
+                created_at REAL NOT NULL,
+                UNIQUE(repo, pr_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_pull_requests_state
+                ON pull_requests(state, updated_on);
+
+            -- Every pull request judged, including the rejected ones. Without
+            -- this the same non-payroll PR would be diffed and asked about on
+            -- every poll. Keyed by commit: a new commit re-opens the question.
+            CREATE TABLE IF NOT EXISTS payroll_checks (
+                repo TEXT NOT NULL,
+                pr_id INTEGER NOT NULL,
+                source_commit TEXT NOT NULL DEFAULT '',
+                payroll INTEGER NOT NULL DEFAULT 0,
+                jev_payroll REAL,
+                checked_at REAL NOT NULL,
+                PRIMARY KEY (repo, pr_id, source_commit)
+            );
+
+            -- Self-review runs. A review's source_commit is what makes it stale
+            -- once the pull request moves on.
+            CREATE TABLE IF NOT EXISTS reviews (
+                id INTEGER PRIMARY KEY,
+                repo TEXT NOT NULL,
+                pr_id INTEGER NOT NULL,
+                source_commit TEXT NOT NULL DEFAULT '',
+                run_no INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'queued',
+                stage TEXT NOT NULL DEFAULT '',
+                prompt_version INTEGER,
+                model TEXT NOT NULL DEFAULT '',
+                started_at REAL,
+                finished_at REAL,
+                duration_sec REAL,
+                risk_model TEXT NOT NULL DEFAULT '',
+                risk_effective TEXT NOT NULL DEFAULT '',
+                risk_reason TEXT NOT NULL DEFAULT '',
+                uat_json TEXT NOT NULL DEFAULT '',
+                findings_json TEXT NOT NULL DEFAULT '',
+                findings_source TEXT NOT NULL DEFAULT '',
+                ticket_gaps_json TEXT NOT NULL DEFAULT '',
+                tests TEXT NOT NULL DEFAULT '',
+                not_verified TEXT NOT NULL DEFAULT '',
+                cost_usd REAL,
+                tokens_json TEXT NOT NULL DEFAULT '',
+                result_text TEXT NOT NULL DEFAULT '',
+                error TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                UNIQUE(repo, pr_id, source_commit, run_no)
+            );
+            CREATE INDEX IF NOT EXISTS idx_reviews_lookup
+                ON reviews(repo, pr_id, created_at DESC);
+            """
+        )
+        # The stage lands after Unit 1, so an existing dev database needs the
+        # column added in place rather than recreated. findings_source lands
+        # with prompt v2 for the same reason, and the usage columns with the
+        # cost capture. Historical runs keep cost_usd NULL: unknown, not free.
+        columns = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(reviews)")
+        }
+        if "stage" not in columns:
+            self._conn.execute(
+                "ALTER TABLE reviews ADD COLUMN stage TEXT NOT NULL DEFAULT ''"
+            )
+        if "findings_source" not in columns:
+            self._conn.execute(
+                "ALTER TABLE reviews ADD COLUMN findings_source TEXT NOT NULL DEFAULT ''"
+            )
+        if "cost_usd" not in columns:
+            self._conn.execute("ALTER TABLE reviews ADD COLUMN cost_usd REAL")
+        if "tokens_json" not in columns:
+            self._conn.execute(
+                "ALTER TABLE reviews ADD COLUMN tokens_json TEXT NOT NULL DEFAULT ''"
+            )
+        self._conn.commit()
+
+    # ── Pull requests ──────────────────────────────────────────────
+
+    def _row_to_pull_request(self, row: sqlite3.Row) -> PullRequest:
+        return PullRequest(
+            id=row["id"],
+            repo=row["repo"],
+            pr_id=row["pr_id"],
+            title=row["title"],
+            author=row["author"],
+            state=row["state"],
+            source_branch=row["source_branch"],
+            destination_branch=row["destination_branch"],
+            source_commit=row["source_commit"],
+            url=row["url"],
+            updated_on=row["updated_on"],
+            file_count=row["file_count"],
+            matched_paths=json.loads(row["matched_paths"] or "[]"),
+            matched_terms=json.loads(row["matched_terms"] or "[]"),
+            reason=row["reason"],
+            jev_payroll=row["jev_payroll"],
+            created_at=row["created_at"],
+        )
+
+    def get_pull_requests(self, limit: int = 200) -> list[PullRequest]:
+        """The board: open work only, newest first."""
+        conn = self._connect()
+        rows = conn.execute(
+            "SELECT * FROM pull_requests WHERE state='OPEN' "
+            "ORDER BY updated_on DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [self._row_to_pull_request(row) for row in rows]
+
+    def count_open(self) -> int:
+        row = self._connect().execute(
+            "SELECT COUNT(*) AS count FROM pull_requests WHERE state='OPEN'"
+        ).fetchone()
+        return int(row["count"]) if row else 0
+
+    def get_pull_request(self, repo: str, pr_id: int) -> PullRequest | None:
+        row = self._connect().execute(
+            "SELECT * FROM pull_requests WHERE repo=? AND pr_id=?", (repo, pr_id)
+        ).fetchone()
+        return self._row_to_pull_request(row) if row else None
+
+    def upsert_pull_request(
+        self,
+        *,
+        repo: str,
+        pr_id: int,
+        title: str,
+        author: str,
+        state: str,
+        source_branch: str,
+        destination_branch: str,
+        url: str,
+        source_commit: str,
+        updated_on: str,
+        file_count: int,
+        matched_paths: list[str],
+        matched_terms: list[str],
+        reason: str,
+        jev_payroll: float | None,
+    ) -> bool:
+        """Insert or refresh a payroll pull request. True when the code changed."""
+        conn = self._connect()
+        existing = conn.execute(
+            "SELECT source_commit FROM pull_requests WHERE repo=? AND pr_id=?",
+            (repo, pr_id),
+        ).fetchone()
+        paths = json.dumps(matched_paths)
+        terms = json.dumps(matched_terms)
+        if existing is None:
+            conn.execute(
+                "INSERT INTO pull_requests (repo, pr_id, title, author, state, "
+                "source_branch, destination_branch, url, source_commit, updated_on, "
+                "file_count, matched_paths, matched_terms, reason, jev_payroll, "
+                "created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    repo, pr_id, title, author, state, source_branch,
+                    destination_branch, url, source_commit, updated_on, file_count,
+                    paths, terms, reason, jev_payroll, time.time(),
+                ),
+            )
+            conn.commit()
+            return True
+
+        conn.execute(
+            "UPDATE pull_requests SET title=?, author=?, state=?, source_branch=?, "
+            "destination_branch=?, url=?, source_commit=?, updated_on=?, file_count=?, "
+            "matched_paths=?, matched_terms=?, reason=?, jev_payroll=? "
+            "WHERE repo=? AND pr_id=?",
+            (
+                title, author, state, source_branch, destination_branch, url,
+                source_commit, updated_on, file_count, paths, terms, reason,
+                jev_payroll, repo, pr_id,
+            ),
+        )
+        conn.commit()
+        return existing["source_commit"] != source_commit
+
+    def touch_pull_request(
+        self,
+        *,
+        repo: str,
+        pr_id: int,
+        title: str,
+        author: str,
+        state: str,
+        updated_on: str,
+    ) -> None:
+        """Refresh metadata for a commit already judged — no re-inspection."""
+        conn = self._connect()
+        conn.execute(
+            "UPDATE pull_requests SET title=?, author=?, state=?, updated_on=? "
+            "WHERE repo=? AND pr_id=?",
+            (title, author, state, updated_on, repo, pr_id),
+        )
+        conn.commit()
+
+    def set_pull_request_state(self, repo: str, pr_id: int, state: str) -> bool:
+        """Record that a tracked pull request merged or was declined."""
+        conn = self._connect()
+        cursor = conn.execute(
+            "UPDATE pull_requests SET state=? WHERE repo=? AND pr_id=? AND state<>?",
+            (state, repo, pr_id, state),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+    def delete_pull_request(self, repo: str, pr_id: int) -> bool:
+        """A draft, or a commit that took the payroll files back out."""
+        conn = self._connect()
+        cursor = conn.execute(
+            "DELETE FROM pull_requests WHERE repo=? AND pr_id=?", (repo, pr_id)
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+    # ── Payroll verdicts ──────────────────────────────────────────
+
+    def get_payroll_check(
+        self, repo: str, pr_id: int, source_commit: str
+    ) -> PayrollCheck | None:
+        row = self._connect().execute(
+            "SELECT * FROM payroll_checks WHERE repo=? AND pr_id=? AND source_commit=?",
+            (repo, pr_id, source_commit),
+        ).fetchone()
+        if row is None:
+            return None
+        return PayrollCheck(
+            repo=row["repo"],
+            pr_id=row["pr_id"],
+            source_commit=row["source_commit"],
+            payroll=bool(row["payroll"]),
+            jev_payroll=row["jev_payroll"],
+            checked_at=row["checked_at"],
+        )
+
+    def record_payroll_check(
+        self,
+        *,
+        repo: str,
+        pr_id: int,
+        source_commit: str,
+        payroll: bool,
+        jev_payroll: float | None,
+    ) -> None:
+        """Remember this commit's verdict and forget the commits before it."""
+        conn = self._connect()
+        conn.execute(
+            "INSERT INTO payroll_checks (repo, pr_id, source_commit, payroll, "
+            "jev_payroll, checked_at) VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT(repo, pr_id, source_commit) DO UPDATE SET "
+            "payroll=excluded.payroll, jev_payroll=excluded.jev_payroll, "
+            "checked_at=excluded.checked_at",
+            (repo, pr_id, source_commit, 1 if payroll else 0, jev_payroll, time.time()),
+        )
+        conn.execute(
+            "DELETE FROM payroll_checks WHERE repo=? AND pr_id=? AND source_commit<>?",
+            (repo, pr_id, source_commit),
+        )
+        conn.commit()
+
+    def delete_payroll_check(self, repo: str, pr_id: int) -> bool:
+        """Forget a verdict, so the next poll judges the pull request again."""
+        conn = self._connect()
+        cursor = conn.execute(
+            "DELETE FROM payroll_checks WHERE repo=? AND pr_id=?", (repo, pr_id)
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+    # ── Reviews ───────────────────────────────────────────────────
+
+    def _row_to_review(self, row: sqlite3.Row) -> Review:
+        return Review(
+            id=row["id"],
+            repo=row["repo"],
+            pr_id=row["pr_id"],
+            source_commit=row["source_commit"],
+            run_no=row["run_no"],
+            status=row["status"],
+            stage=row["stage"] or "",
+            prompt_version=row["prompt_version"],
+            model=row["model"] or "",
+            started_at=row["started_at"],
+            finished_at=row["finished_at"],
+            duration_sec=row["duration_sec"],
+            risk_model=row["risk_model"] or "",
+            risk_effective=row["risk_effective"] or "",
+            risk_reason=row["risk_reason"] or "",
+            uat_json=row["uat_json"] or "",
+            findings_json=row["findings_json"] or "",
+            findings_source=row["findings_source"] or "",
+            ticket_gaps_json=row["ticket_gaps_json"] or "",
+            tests=row["tests"] or "",
+            not_verified=row["not_verified"] or "",
+            cost_usd=row["cost_usd"],
+            tokens_json=row["tokens_json"] or "",
+            result_text=row["result_text"] or "",
+            error=row["error"] or "",
+            created_at=row["created_at"],
+        )
+
+    def get_reviews(self, repo: str, pr_id: int) -> list[Review]:
+        """Every run for one pull request, newest first."""
+        rows = self._connect().execute(
+            "SELECT * FROM reviews WHERE repo=? AND pr_id=? "
+            "ORDER BY created_at DESC, id DESC",
+            (repo, pr_id),
+        ).fetchall()
+        return [self._row_to_review(row) for row in rows]
+
+    def get_review(self, review_id: int) -> Review | None:
+        row = self._connect().execute(
+            "SELECT * FROM reviews WHERE id=?", (review_id,)
+        ).fetchone()
+        return self._row_to_review(row) if row else None
+
+    def get_reviews_for_commit(
+        self, repo: str, pr_id: int, source_commit: str
+    ) -> list[Review]:
+        """Every run of one commit, newest first."""
+        rows = self._connect().execute(
+            "SELECT * FROM reviews WHERE repo=? AND pr_id=? AND source_commit=? "
+            "ORDER BY created_at DESC, id DESC",
+            (repo, pr_id, source_commit),
+        ).fetchall()
+        return [self._row_to_review(row) for row in rows]
+
+    def create_review(
+        self,
+        *,
+        repo: str,
+        pr_id: int,
+        source_commit: str,
+        model: str,
+        prompt_version: int | None,
+    ) -> Review:
+        """Queue one run of a commit. run_no counts from one per commit."""
+        conn = self._connect()
+        row = conn.execute(
+            "SELECT COALESCE(MAX(run_no), 0) + 1 AS next_run FROM reviews "
+            "WHERE repo=? AND pr_id=? AND source_commit=?",
+            (repo, pr_id, source_commit),
+        ).fetchone()
+        cursor = conn.execute(
+            "INSERT INTO reviews (repo, pr_id, source_commit, run_no, status, "
+            "stage, prompt_version, model, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                repo, pr_id, source_commit, int(row["next_run"]), "queued", "",
+                prompt_version, model, time.time(),
+            ),
+        )
+        conn.commit()
+        review = self.get_review(int(cursor.lastrowid))
+        assert review is not None
+        return review
+
+    _REVIEW_UPDATABLE = frozenset(
+        {
+            "status", "stage", "model", "prompt_version", "started_at",
+            "finished_at", "duration_sec", "risk_model", "risk_effective",
+            "risk_reason", "uat_json", "findings_json", "ticket_gaps_json",
+            "findings_source", "tests", "not_verified", "cost_usd",
+            "tokens_json", "result_text", "error",
+        }
+    )
+
+    def update_review(self, review_id: int, **fields) -> None:
+        """Write the fields a run has learned so far."""
+        unknown = set(fields) - self._REVIEW_UPDATABLE
+        if unknown:
+            raise ValueError(f"unknown review columns: {sorted(unknown)}")
+        if not fields:
+            return
+        assignments = ", ".join(f"{name}=?" for name in fields)
+        conn = self._connect()
+        conn.execute(
+            f"UPDATE reviews SET {assignments} WHERE id=?",
+            (*fields.values(), review_id),
+        )
+        conn.commit()
+
+    def abandon_incomplete_reviews(self, error: str) -> int:
+        """Close runs a previous process left queued or running.
+
+        Without this a restart leaves a 'running' row that makes every later
+        review of that commit answer 409.
+        """
+        conn = self._connect()
+        now = time.time()
+        cursor = conn.execute(
+            "UPDATE reviews SET status='failed', error=?, finished_at=?, "
+            "duration_sec=? - COALESCE(started_at, created_at) "
+            "WHERE status IN ('queued', 'running')",
+            (error, now, now),
+        )
+        conn.commit()
+        return cursor.rowcount

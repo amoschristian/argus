@@ -1,0 +1,46 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 9735
+  },
+  "database": "argus.db",
+  "payrollTracker": {
+    "enabled": true,
+    "repos": [
+      {
+        "name": "theomarshal/yuvohub",
+        "localPath": "~/dev/yuvohub",
+        "pathPatterns": ["apps/payroll/", "payitem", "pay_item"]
+      },
+      {
+        "name": "theomarshal/yuvo-web",
+        "localPath": "~/dev/yuvohub/yuvo-web",
+        "pathPatterns": ["payroll", "payslip", "payitem"]
+      },
+      {
+        "name": "theomarshal/hreasily-yii",
+        "localPath": "~/dev/hreasily-yii",
+        "pathPatterns": ["payroll", "payslip", "payitem", "pay_item"]
+      }
+    ],
+    "intervalSeconds": 300,
+    "lookbackDays": 7,
+    "pathPatterns": ["payroll", "payitem", "pay_item"],
+    "keywords": [
+      "payroll",
+      "pay item",
+      "payitem",
+      "payslip",
+      "perquisite",
+      "remuneration",
+      "statutory"
+    ],
+    "jev": true,
+    "jevThreshold": 0.6
+  },
+  "review": {
+    "model": "commandcode/meta/muse-ember-1.1#xhigh",
+    "timeoutSeconds": 1800,
+    "promptVersion": 3
+  }
+}

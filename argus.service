@@ -1,0 +1,15 @@
+[Unit]
+Description=Argus payroll pull request board (FastAPI, :9735)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/dev/argus
+ExecStartPre=%h/dev/argus/.venv/bin/python3 -c "import py_compile; py_compile.compile('%h/dev/argus/argus/main.py', doraise=True)"
+ExecStart=%h/dev/argus/.venv/bin/uvicorn argus.main:app --host 127.0.0.1 --port 9735
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
