@@ -100,12 +100,14 @@ class LocalRunTest(unittest.IsolatedAsyncioTestCase):
             reviewer._worker_task,
             reviewer._run_agent,
             reviewer.running_review,
+            reviewer.REVIEW_TMP_ROOT,
         )
         reviewer._database = self.database
         reviewer._config = self.config
         reviewer._queue = asyncio.Queue()
         reviewer._worker_task = None
         reviewer.running_review = None
+        reviewer.REVIEW_TMP_ROOT = root / "reviews"
 
     async def asyncTearDown(self):
         (
@@ -115,6 +117,7 @@ class LocalRunTest(unittest.IsolatedAsyncioTestCase):
             reviewer._worker_task,
             reviewer._run_agent,
             reviewer.running_review,
+            reviewer.REVIEW_TMP_ROOT,
         ) = self._old
         self._tmp.cleanup()
 
