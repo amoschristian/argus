@@ -1,4 +1,6 @@
 import type {
+  LocalBranch,
+  LocalBranchDetail,
   PullRequest,
   PullRequestDetail,
   ReviewDetail,
@@ -41,6 +43,15 @@ export function getPullRequest(repo: string, prId: number): Promise<PullRequestD
   return getJson<PullRequestDetail>(`/api/prs/${repo}/${prId}`)
 }
 
+export function getLocalBranches(): Promise<LocalBranch[]> {
+  return getJson<LocalBranch[]>('/api/local/branches')
+}
+
+export function getLocalBranch(repo: string, branch: string): Promise<LocalBranchDetail> {
+  const params = new URLSearchParams({ repo, branch })
+  return getJson<LocalBranchDetail>(`/api/local/branch?${params.toString()}`)
+}
+
 export function getReview(reviewId: number): Promise<ReviewDetail> {
   return getJson<ReviewDetail>(`/api/reviews/${reviewId}`)
 }
@@ -61,6 +72,31 @@ export async function startReview(
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({ force }),
+  })
+  if (response.status === 200 || response.status === 202 || response.status === 409) {
+    const body = await response.json().catch(() => ({}))
+    return { status: response.status, ...body }
+  }
+  let detail = response.statusText
+  try {
+    const body = await response.json()
+    detail = body?.detail ?? body?.error ?? detail
+  } catch {
+    // not JSON
+  }
+  throw new ApiError(response.status, `${response.status} ${detail}`)
+}
+
+export async function startLocalReview(
+  repo: string,
+  branch: string,
+  base: string,
+  force: boolean,
+): Promise<ReviewStart> {
+  const response = await fetch('/api/local/reviews', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ repo, branch, base, force }),
   })
   if (response.status === 200 || response.status === 202 || response.status === 409) {
     const body = await response.json().catch(() => ({}))

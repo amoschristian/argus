@@ -19,8 +19,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import reviewer
-from .config import load_config
+from . import local, reviewer
+from .config import Repo, load_config
 from .db import Database, PullRequest, Review
 from .tracker import Tracker
 
@@ -93,6 +93,8 @@ def _review_summary(review: Review) -> dict:
     """One review run, as the board and the run history need it."""
     return {
         "id": review.id,
+        "target_kind": review.target_kind,
+        "subject_key": review.subject_key,
         "source_commit": review.source_commit,
         "run_no": review.run_no,
         "status": review.status,
@@ -123,7 +125,11 @@ def _review_detail(review: Review) -> dict:
     return {
         "id": review.id,
         "repo": review.repo,
+        "target_kind": review.target_kind,
+        "subject_key": review.subject_key,
         "pr_id": review.pr_id,
+        "branch": review.branch or None,
+        "base_branch": review.base_branch or None,
         "source_commit": review.source_commit,
         "run_no": review.run_no,
         "status": review.status,
@@ -155,6 +161,8 @@ def _pull_request_payload(pr: PullRequest, reviews: list[Review]) -> dict:
     current = next((r for r in reviews if r.source_commit == pr.source_commit), None)
     return {
         "id": pr.id,
+        "target_kind": "pr",
+        "subject_key": f"pr:{pr.pr_id}",
         "repo": pr.repo,
         "pr_id": pr.pr_id,
         "title": pr.title,
@@ -182,6 +190,45 @@ def _pull_request_payload(pr: PullRequest, reviews: list[Review]) -> dict:
         "stale": any(
             r.status == "done" and r.source_commit != pr.source_commit for r in reviews
         ),
+    }
+
+
+def _configured_repo(name: str) -> Repo | None:
+    return next((repo for repo in config.tracker.repos if repo.name == name), None)
+
+
+def _local_branch_payload(
+    branch_info: dict, reviews: list[Review], default_base: str
+) -> dict:
+    """One local branch plus the state of its review for the current head."""
+    head_commit = branch_info["head_commit"]
+    current = next((r for r in reviews if r.source_commit == head_commit), None)
+    newest = reviews[0] if reviews else None
+    base_branch = (
+        newest.base_branch if newest and newest.base_branch else default_base
+    )
+    latest_review_id = current.id if current else (newest.id if newest else None)
+    return {
+        "target_kind": "local",
+        "subject_key": f"local:{branch_info['branch']}",
+        "repo": branch_info["repo"],
+        "branch": branch_info["branch"],
+        "base_branch": base_branch,
+        "default_base": default_base,
+        "head_commit": head_commit,
+        "current": bool(branch_info["current"]),
+        "updated_on": branch_info["updated_on"],
+        "commit_subject": branch_info.get("commit_subject") or "",
+        "review_status": current.status if current else "none",
+        "review_stage": current.stage if current else None,
+        "risk_effective": (current.risk_effective or None) if current else None,
+        **_findings_counts(current),
+        "reviewed_at": current.finished_at if current else None,
+        # A finished review of an older commit describes code that is gone.
+        "stale": any(
+            r.status == "done" and r.source_commit != head_commit for r in reviews
+        ),
+        "latest_review_id": latest_review_id,
     }
 
 
@@ -238,6 +285,117 @@ async def api_pr(repo: str, pr_id: int):
         "reviews": [_review_summary(review) for review in reviews],
         "latest_review": _review_detail(latest) if latest else None,
     }
+
+
+@app.get("/api/local/branches")
+async def api_local_branches():
+    """All local branches of configured repos, with their latest review state."""
+    entries = await local.list_branches(config.tracker.repos)
+    order = {repo.name: index for index, repo in enumerate(config.tracker.repos)}
+    entries.sort(
+        key=lambda item: (order.get(item["repo"], len(order)), item["branch"])
+    )
+    payloads = []
+    for entry in entries:
+        repository = _configured_repo(entry["repo"])
+        default_base = repository.default_base if repository else entry["default_base"]
+        reviews = database.get_local_reviews(entry["repo"], entry["branch"])
+        payloads.append(_local_branch_payload(entry, reviews, default_base))
+    return payloads
+
+
+@app.get("/api/local/branch")
+async def api_local_branch(repo: str, branch: str):
+    """One local branch, mirroring the PR detail payload for the report."""
+    repository = _configured_repo(repo)
+    if repository is None:
+        raise HTTPException(status_code=404, detail="repository not configured")
+    try:
+        branch = local.validate_ref(branch, "branch")
+    except local.InvalidRef as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    branch_info = await local.get_branch(repository, branch)
+    if branch_info is None:
+        raise HTTPException(status_code=404, detail="branch not found")
+    reviews = database.get_local_reviews(repo, branch)
+    payload = _local_branch_payload(branch_info, reviews, repository.default_base)
+    payload.pop("latest_review_id", None)
+    current = next(
+        (r for r in reviews if r.source_commit == branch_info["head_commit"]), None
+    )
+    latest = current or (reviews[0] if reviews else None)
+    payload.update(
+        {
+            "source_commit": branch_info["head_commit"],
+            "source_branch": branch,
+            "destination_branch": payload["base_branch"],
+            "reviews": [_review_summary(review) for review in reviews],
+            "latest_review": _review_detail(latest) if latest else None,
+        }
+    )
+    return payload
+
+
+class LocalReviewRequest(BaseModel):
+    repo: str
+    branch: str
+    base: str | None = None
+    force: bool = False
+
+
+@app.post("/api/local/reviews")
+async def api_start_local_review(body: LocalReviewRequest):
+    """Queue a review of a local branch at its current head commit."""
+    repository = _configured_repo(body.repo)
+    if repository is None:
+        raise HTTPException(status_code=404, detail="repository not configured")
+    if not str(repository.local_path) or not repository.local_path.is_dir():
+        raise HTTPException(status_code=400, detail="repository local path not found")
+
+    base = (body.base or "").strip() or repository.default_base
+    if not base:
+        raise HTTPException(
+            status_code=400,
+            detail="base branch is required (no base given and no defaultBase configured)",
+        )
+    try:
+        local.validate_ref(base, "base branch")
+    except local.InvalidRef as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    try:
+        branch = local.validate_ref(body.branch, "branch")
+    except local.InvalidRef as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    try:
+        head_commit = await local.resolve_branch(repository.local_path, branch)
+    except local.BranchNotFound:
+        raise HTTPException(status_code=404, detail="branch not found")
+    except local.InvalidRef as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except local.LocalGitError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+    try:
+        review, created = reviewer.enqueue_local(
+            repository.name, branch, base, head_commit, bool(body.force)
+        )
+    except reviewer.ReviewConflict:
+        return JSONResponse(
+            status_code=409, content={"error": "review already running"}
+        )
+    if created:
+        return JSONResponse(
+            status_code=202,
+            content={"review_id": review.id, "status": review.status},
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "review_id": review.id,
+            "status": review.status,
+            "review": _review_detail(review),
+        },
+    )
 
 
 @app.get("/api/reviews/{review_id}")

@@ -16,7 +16,11 @@ export function RiskCard({ run }: { run: ReviewDetail }): JSX.Element {
   const risk = run.risk_effective ?? run.risk_model ?? 'Unknown'
   const counts = findingCounts(run.findings)
   const uat = run.uat ?? []
-  const storageKey = uatStorageKey(run.repo, run.pr_id, run.source_commit)
+  const storageKey = uatStorageKey(
+    run.repo,
+    run.pr_id ?? run.branch ?? run.subject_key,
+    run.source_commit,
+  )
   const { checked, toggle } = useUat(storageKey)
 
   return (

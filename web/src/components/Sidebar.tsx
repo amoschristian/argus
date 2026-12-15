@@ -5,6 +5,7 @@ import {
   CircleDashed,
   FlaskConical,
   GitBranch,
+  GitPullRequest,
   Inbox,
   Info,
   Rocket,
@@ -18,6 +19,7 @@ import type {
   ScopeFilter,
   Status,
   TargetFilter,
+  TargetKind,
 } from '../types'
 import { absoluteTime, relativeTime } from '../lib/time'
 import { BrandMark } from './icons'
@@ -36,12 +38,14 @@ export interface SidebarCounts {
 }
 
 interface SidebarProps {
+  mode: TargetKind
   scope: ScopeFilter
   review: ReviewFilter
   risk: RiskFilter
   target: TargetFilter
   counts: SidebarCounts
   status: Status | null
+  onMode: (mode: TargetKind) => void
   onScope: (scope: ScopeFilter) => void
   onReview: (review: ReviewFilter) => void
   onRisk: (risk: RiskFilter) => void
@@ -78,12 +82,14 @@ const TARGETS: Array<FilterItem<Exclude<TargetFilter, 'all'>>> = [
 ]
 
 export function Sidebar({
+  mode,
   scope,
   review,
   risk,
   target,
   counts,
   status,
+  onMode,
   onScope,
   onReview,
   onRisk,
@@ -96,27 +102,52 @@ export function Sidebar({
         <span class="brand-name">Argus</span>
       </div>
 
-      <nav class="nav" aria-label="Filters">
-        <div class="nav-group" role="group" aria-label="Scope">
-          {SCOPES.map((item) => {
-            const Icon = item.icon
-            return (
-              <button
-                type="button"
-                key={item.value}
-                class={`nav-item ${scope === item.value ? 'is-active' : ''}`}
-                aria-pressed={scope === item.value}
-                onClick={() => onScope(item.value)}
-              >
-                <Icon aria-hidden="true" />
-                {item.label}
-                <span class="nav-count">{counts[item.count]}</span>
-              </button>
-            )
-          })}
-        </div>
+      <div class="mode-switch" role="group" aria-label="Review target">
+        <button
+          type="button"
+          class={mode === 'pr' ? 'is-active' : ''}
+          aria-pressed={mode === 'pr'}
+          onClick={() => onMode('pr')}
+        >
+          <GitPullRequest aria-hidden="true" />
+          Pull requests
+        </button>
+        <button
+          type="button"
+          class={mode === 'local' ? 'is-active' : ''}
+          aria-pressed={mode === 'local'}
+          onClick={() => onMode('local')}
+        >
+          <GitBranch aria-hidden="true" />
+          Local branches
+        </button>
+      </div>
 
-        <div class="nav-divider" aria-hidden="true" />
+      <nav class="nav" aria-label="Filters">
+        {mode === 'pr' && (
+          <>
+            <div class="nav-group" role="group" aria-label="Scope">
+              {SCOPES.map((item) => {
+                const Icon = item.icon
+                return (
+                  <button
+                    type="button"
+                    key={item.value}
+                    class={`nav-item ${scope === item.value ? 'is-active' : ''}`}
+                    aria-pressed={scope === item.value}
+                    onClick={() => onScope(item.value)}
+                  >
+                    <Icon aria-hidden="true" />
+                    {item.label}
+                    <span class="nav-count">{counts[item.count]}</span>
+                  </button>
+                )
+              })}
+            </div>
+
+            <div class="nav-divider" aria-hidden="true" />
+          </>
+        )}
 
         <div class="nav-group" role="group" aria-label="Review">
           {REVIEWS.map((item) => {
@@ -160,27 +191,31 @@ export function Sidebar({
           })}
         </div>
 
-        <div class="nav-divider" aria-hidden="true" />
+        {mode === 'pr' && (
+          <>
+            <div class="nav-divider" aria-hidden="true" />
 
-        <div class="nav-group" role="group" aria-label="Target">
-          {TARGETS.map((item) => {
-            const Icon = item.icon
-            const active = target === item.value
-            return (
-              <button
-                type="button"
-                key={item.value}
-                class={`nav-item ${active ? 'is-active' : ''}`}
-                aria-pressed={active}
-                onClick={() => onTarget(active ? 'all' : item.value)}
-              >
-                <Icon aria-hidden="true" />
-                {item.label}
-                <span class="nav-count">{counts[item.count]}</span>
-              </button>
-            )
-          })}
-        </div>
+            <div class="nav-group" role="group" aria-label="Target">
+              {TARGETS.map((item) => {
+                const Icon = item.icon
+                const active = target === item.value
+                return (
+                  <button
+                    type="button"
+                    key={item.value}
+                    class={`nav-item ${active ? 'is-active' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => onTarget(active ? 'all' : item.value)}
+                  >
+                    <Icon aria-hidden="true" />
+                    {item.label}
+                    <span class="nav-count">{counts[item.count]}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </>
+        )}
       </nav>
 
       {status && (

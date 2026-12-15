@@ -139,8 +139,12 @@ export function gapTier(status: string): 'covered' | 'partly' | 'missing' | 'oth
   return 'other'
 }
 
-export function uatStorageKey(repo: string, prId: number, sourceCommit: string): string {
-  return `argus-uat:${repo}:${prId}:${sourceCommit}`
+export function uatStorageKey(
+  repo: string,
+  targetId: number | string | null,
+  sourceCommit: string,
+): string {
+  return `argus-uat:${repo}:${targetId ?? 'local'}:${sourceCommit}`
 }
 
 export function readChecked(key: string): string[] {

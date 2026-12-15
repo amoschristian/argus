@@ -10,7 +10,9 @@ the rules miss. It serves them over a small JSON API. The board shows all open
 pull requests; the API's default is the payroll, non-draft subset. A pull
 request can then be self-reviewed on demand: the `reviewer` agent runs
 read-only in a detached worktree and Argus stores its report and the structured
-summary the board counts.
+summary the board counts. Argus also self-reviews local branches of the
+configured clones alongside PRs — committed branch state only, with uncommitted
+working-tree changes excluded.
 
 ## Run
 
@@ -25,6 +27,9 @@ Serves `http://127.0.0.1:9735`. The first run creates `.venv`, installs
 The board is served from `web/dist` at `/`; an unbuilt checkout falls back to a
 link page. For UI work run `cd web && npm run dev` (Vite on 5173, proxying
 `/api` to 9735) and `npm run build` to refresh what `run.sh` serves.
+
+Each repo entry in `config.json` can set `defaultBase` (currently `uat`) as the
+base branch used when a local review request omits one.
 
 The Bitbucket token is read at runtime from `BITBUCKET_TOKEN`, else
 `ACCESS_TOKEN=` in `~/.ssh/bitbucket_token.token`. Without one the poller stays
@@ -45,12 +50,22 @@ again. `config.json` is read once at import too.
 | `GET /api/prs/{workspace}/{repo}/{pr_id}` | one pull request, its review run history, and the full `latest_review` |
 | `GET /api/reviews/{review_id}` | one review run in full, for a run other than the latest |
 | `POST /api/prs/{workspace}/{repo}/{pr_id}/review` | queue a review (`{"force": true}` re-runs a finished commit). 202 queued, 200 already reviewed, 409 already running |
+| `GET /api/local/branches` | local branches of configured repos, with current head commit and review status for that commit |
+| `GET /api/local/branch?repo=&branch=` | one local branch, its review run history and full `latest_review` |
+| `POST /api/local/reviews` | queue a local branch review with body `{"repo", "branch", "base"?, "force"?}`; base defaults to the repo's `defaultBase`. 202 queued, 200 already reviewed, 409 already running |
 | `POST /api/refresh` | poll Bitbucket now, returns `{changed: n}` |
+
+Local branch targets are distinct from pull requests: they carry
+`target_kind: "local"` and subject identity `local:<branch>`, and never appear
+in `pull_requests` or the default `/api/prs` payload.
 
 Reviews run one at a time. Each run records its stage — `fetch`, `worktree`,
 `agent`, `parse` — so a run stuck for a long time is visible in `/api/status`.
-The agent works in `/tmp/opencode/argus-reviews/run-<id>/wt`, never in the
-configured clone's working tree, and the worktree is removed when the run ends.
+PR and local reviews both run in detached worktrees under
+`/tmp/opencode/argus-reviews/run-<id>/wt` without touching the configured
+clone's working tree, and the worktree is removed when the run ends. A local
+review fetches only the base branch and reviews the branch commit already on
+disk.
 
 ## systemd
 

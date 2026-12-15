@@ -10,16 +10,19 @@
       {
         "name": "theomarshal/yuvohub",
         "localPath": "~/dev/yuvohub",
+        "defaultBase": "release",
         "pathPatterns": ["apps/payroll/", "payitem", "pay_item"]
       },
       {
         "name": "theomarshal/yuvo-web",
         "localPath": "~/dev/yuvohub/yuvo-web",
+        "defaultBase": "release",
         "pathPatterns": ["payroll", "payslip", "payitem"]
       },
       {
         "name": "theomarshal/hreasily-yii",
         "localPath": "~/dev/hreasily-yii",
+        "defaultBase": "release",
         "pathPatterns": ["payroll", "payslip", "payitem", "pay_item"]
       }
     ],
@@ -39,8 +42,8 @@
     "jevThreshold": 0.6
   },
   "review": {
-    "model": "commandcode/meta/muse-ember-1.1#xhigh",
+    "model": "commandcode/deepseek/deepseek-v4.1-flash#high",
     "timeoutSeconds": 1800,
-    "promptVersion": 6
+    "promptVersion": 7
   }
 }

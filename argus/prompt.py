@@ -38,11 +38,17 @@ collapsed Technical evidence, so every Root cause step names the exact function
 and its path:lines inline, and the Fix names the function or condition it
 changes. Summary and Impact stay path-free. The parsed format is unchanged; the
 version bump lets runs be compared by prompt version.
+
+v7 adds local branch reviews alongside pull requests. The local prompt says it
+is a local branch review (committed branch state only), replaces the Pull
+request/Description header with a Local branch header, and explicitly excludes
+uncommitted working-tree changes. The read-only rules, tracing checklist, prose
+format and JSON metadata schema are unchanged.
 """
 
 import re
 
-PROMPT_VERSION = 6
+PROMPT_VERSION = 7
 DESCRIPTION_LIMIT = 4000
 COMMITS_LIMIT = 6000
 FILES_LIMIT = 200
@@ -62,18 +68,21 @@ def ticket_key(*candidates: str) -> str:
 def build_prompt(
     *,
     repo: str,
-    pr_id: int,
+    pr_id: int | None = None,
     title: str,
-    url: str,
-    author: str,
+    url: str = "",
+    author: str = "",
     source_branch: str,
     destination_branch: str,
     source_commit: str,
-    description: str,
+    description: str = "",
     changed_files: list[str],
     commit_messages: str = "",
+    target_kind: str = "pr",
 ) -> str:
     """The exact server prompt for one review."""
+    if target_kind not in ("pr", "local"):
+        raise ValueError(f"unknown target_kind {target_kind!r}")
     ticket = ticket_key(title, source_branch)
 
     body = (description or "").strip()
@@ -99,37 +108,72 @@ def build_prompt(
     if omitted:
         file_lines += f"\n- ... +{omitted} more"
 
+    if target_kind == "local":
+        intro = (
+            "Review the local branch below and report as the self-review skill says. This is\n"
+            "a read-only review: report findings, do not change anything."
+        )
+        header = (
+            "## Local branch\n"
+            f"- Repository: {repo}\n"
+            f"- Branch: {source_branch} → {destination_branch}\n"
+            f"- Commit: {source_commit}\n"
+            f"- Ticket: {ticket}"
+        )
+        description_section = ""
+        context = (
+            "## Context — already done for you, do not repeat it\n"
+            "- This is a local branch review, not a pull request. The worktree is already\n"
+            f"  checked out at commit {source_commit}, and origin/{destination_branch} has "
+            "already been fetched.\n"
+            "- Only committed branch state is reviewed; uncommitted working-tree changes\n"
+            "  are NOT part of this review.\n"
+            "- Do not run git fetch, git checkout, or switch branches.\n"
+            "- Do not edit, write, create, delete, or fix any file. Report only; the author\n"
+            "  applies the fixes.\n"
+            "- Do not run tests. If something can only be confirmed by running them, say so\n"
+            "  under not_verified."
+        )
+    else:
+        intro = (
+            "Review the pull request below and report as the self-review skill says. This is\n"
+            "a read-only review: report findings, do not change anything."
+        )
+        header = (
+            "## Pull request\n"
+            f"- Repository: {repo}\n"
+            f"- PR: #{pr_id} — {title}\n"
+            f"- URL: {url or '(unknown)'}\n"
+            f"- Author: {author or '(unknown)'}\n"
+            f"- Branch: {source_branch} → {destination_branch}\n"
+            f"- Commit: {source_commit}\n"
+            f"- Ticket: {ticket}"
+        )
+        description_section = f"## Description\n{body}{description_note}\n\n"
+        context = (
+            "## Context — already done for you, do not repeat it\n"
+            f"- The worktree is already checked out at commit {source_commit}, and\n"
+            f"  origin/{destination_branch} has already been fetched.\n"
+            "- Do not run git fetch, git checkout, or switch branches.\n"
+            "- Do not edit, write, create, delete, or fix any file. Report only; the author\n"
+            "  applies the fixes.\n"
+            "- Do not run tests. If something can only be confirmed by running them, say so\n"
+            "  under not_verified."
+        )
+
     return f"""@self-review
 
-Review the pull request below and report as the self-review skill says. This is
-a read-only review: report findings, do not change anything.
+{intro}
 
-## Pull request
-- Repository: {repo}
-- PR: #{pr_id} — {title}
-- URL: {url or "(unknown)"}
-- Author: {author or "(unknown)"}
-- Branch: {source_branch} → {destination_branch}
-- Commit: {source_commit}
-- Ticket: {ticket}
+{header}
 
-## Description
-{body}{description_note}
-
-## Commits
+{description_section}## Commits
 {commits}{commits_note}
 
 ## Changed files ({len(files)})
 {file_lines or "- (none)"}
 
-## Context — already done for you, do not repeat it
-- The worktree is already checked out at commit {source_commit}, and
-  origin/{destination_branch} has already been fetched.
-- Do not run git fetch, git checkout, or switch branches.
-- Do not edit, write, create, delete, or fix any file. Report only; the author
-  applies the fixes.
-- Do not run tests. If something can only be confirmed by running them, say so
-  under not_verified.
+{context}
 
 ## Ticket
 Fetch the Jira ticket {ticket} using the Atlassian/Jira tools available in this

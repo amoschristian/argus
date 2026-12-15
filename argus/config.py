@@ -21,6 +21,7 @@ class Repo:
     name: str
     local_path: Path
     path_patterns: tuple[str, ...]
+    default_base: str = ""
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,7 @@ def load_config(path: str | Path | None = None) -> Config:
             name=entry["name"],
             local_path=Path(entry.get("localPath", "")).expanduser(),
             path_patterns=tuple(entry.get("pathPatterns") or default_patterns),
+            default_base=str(entry.get("defaultBase") or ""),
         )
         for entry in tracker.get("repos", [])
     )

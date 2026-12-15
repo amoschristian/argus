@@ -17,6 +17,81 @@ logger = logging.getLogger(__name__)
 
 DB_PATH = Path(__file__).resolve().parent.parent / "argus.db"
 
+_REVIEWS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS reviews (
+    id INTEGER PRIMARY KEY,
+    repo TEXT NOT NULL,
+    target_kind TEXT NOT NULL DEFAULT 'pr',
+    subject_key TEXT NOT NULL DEFAULT '',
+    pr_id INTEGER,
+    branch TEXT NOT NULL DEFAULT '',
+    base_branch TEXT NOT NULL DEFAULT '',
+    source_commit TEXT NOT NULL DEFAULT '',
+    run_no INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'queued',
+    stage TEXT NOT NULL DEFAULT '',
+    prompt_version INTEGER,
+    model TEXT NOT NULL DEFAULT '',
+    started_at REAL,
+    finished_at REAL,
+    duration_sec REAL,
+    risk_model TEXT NOT NULL DEFAULT '',
+    risk_effective TEXT NOT NULL DEFAULT '',
+    risk_reason TEXT NOT NULL DEFAULT '',
+    uat_json TEXT NOT NULL DEFAULT '',
+    findings_json TEXT NOT NULL DEFAULT '',
+    findings_source TEXT NOT NULL DEFAULT '',
+    ticket_gaps_json TEXT NOT NULL DEFAULT '',
+    tests TEXT NOT NULL DEFAULT '',
+    not_verified TEXT NOT NULL DEFAULT '',
+    cost_usd REAL,
+    tokens_json TEXT NOT NULL DEFAULT '',
+    result_text TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    UNIQUE(repo, target_kind, subject_key, source_commit, run_no),
+    CHECK (
+        (target_kind = 'pr' AND pr_id IS NOT NULL AND subject_key <> '')
+        OR
+        (target_kind = 'local' AND pr_id IS NULL AND branch <> ''
+            AND base_branch <> '' AND subject_key <> '')
+    )
+);
+"""
+
+_REVIEW_COLUMN_DEFAULTS = {
+    "id": "NULL",
+    "repo": "''",
+    "target_kind": "'pr'",
+    "subject_key": "''",
+    "pr_id": "NULL",
+    "branch": "''",
+    "base_branch": "''",
+    "source_commit": "''",
+    "run_no": "1",
+    "status": "'queued'",
+    "stage": "''",
+    "prompt_version": "NULL",
+    "model": "''",
+    "started_at": "NULL",
+    "finished_at": "NULL",
+    "duration_sec": "NULL",
+    "risk_model": "''",
+    "risk_effective": "''",
+    "risk_reason": "''",
+    "uat_json": "''",
+    "findings_json": "''",
+    "findings_source": "''",
+    "ticket_gaps_json": "''",
+    "tests": "''",
+    "not_verified": "''",
+    "cost_usd": "NULL",
+    "tokens_json": "''",
+    "result_text": "''",
+    "error": "''",
+    "created_at": "0",
+}
+
 
 @dataclass
 class PullRequest:
@@ -61,7 +136,11 @@ class Review:
 
     id: int
     repo: str
-    pr_id: int
+    target_kind: str
+    subject_key: str
+    pr_id: int | None
+    branch: str
+    base_branch: str
     source_commit: str
     run_no: int
     status: str
@@ -147,38 +226,11 @@ class Database:
             );
 
             -- Self-review runs. A review's source_commit is what makes it stale
-            -- once the pull request moves on.
-            CREATE TABLE IF NOT EXISTS reviews (
-                id INTEGER PRIMARY KEY,
-                repo TEXT NOT NULL,
-                pr_id INTEGER NOT NULL,
-                source_commit TEXT NOT NULL DEFAULT '',
-                run_no INTEGER NOT NULL DEFAULT 1,
-                status TEXT NOT NULL DEFAULT 'queued',
-                stage TEXT NOT NULL DEFAULT '',
-                prompt_version INTEGER,
-                model TEXT NOT NULL DEFAULT '',
-                started_at REAL,
-                finished_at REAL,
-                duration_sec REAL,
-                risk_model TEXT NOT NULL DEFAULT '',
-                risk_effective TEXT NOT NULL DEFAULT '',
-                risk_reason TEXT NOT NULL DEFAULT '',
-                uat_json TEXT NOT NULL DEFAULT '',
-                findings_json TEXT NOT NULL DEFAULT '',
-                findings_source TEXT NOT NULL DEFAULT '',
-                ticket_gaps_json TEXT NOT NULL DEFAULT '',
-                tests TEXT NOT NULL DEFAULT '',
-                not_verified TEXT NOT NULL DEFAULT '',
-                cost_usd REAL,
-                tokens_json TEXT NOT NULL DEFAULT '',
-                result_text TEXT NOT NULL DEFAULT '',
-                error TEXT NOT NULL DEFAULT '',
-                created_at REAL NOT NULL,
-                UNIQUE(repo, pr_id, source_commit, run_no)
-            );
-            CREATE INDEX IF NOT EXISTS idx_reviews_lookup
-                ON reviews(repo, pr_id, created_at DESC);
+            -- once the target moves on. `reviews` holds both PR and local
+            -- branch runs, discriminated by target_kind and subject_key.
+            """
+            + _REVIEWS_TABLE_SQL
+            + """
             """
         )
         # The stage lands after Unit 1, so an existing dev database needs the
@@ -188,6 +240,11 @@ class Database:
         columns = {
             row["name"] for row in self._conn.execute("PRAGMA table_info(reviews)")
         }
+        if "target_kind" not in columns:
+            self._rebuild_reviews_for_targets(columns)
+            columns = {
+                row["name"] for row in self._conn.execute("PRAGMA table_info(reviews)")
+            }
         if "stage" not in columns:
             self._conn.execute(
                 "ALTER TABLE reviews ADD COLUMN stage TEXT NOT NULL DEFAULT ''"
@@ -219,7 +276,57 @@ class Database:
             self._conn.execute(
                 "ALTER TABLE pull_requests ADD COLUMN draft INTEGER NOT NULL DEFAULT 0"
             )
+        self._conn.executescript(
+            """
+            CREATE INDEX IF NOT EXISTS idx_reviews_lookup
+                ON reviews(repo, target_kind, pr_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_reviews_local_lookup
+                ON reviews(repo, target_kind, branch, created_at DESC);
+            """
+        )
         self._conn.commit()
+
+    def _rebuild_reviews_for_targets(self, old_columns: set[str]) -> None:
+        """Rebuild a pre-target reviews table without losing any rows.
+
+        Old rows are all PR reviews: target_kind='pr', subject_key='pr:<id>',
+        branch/base_branch empty. Columns that old tables may not have yet
+        (stage, findings_source, cost_usd, tokens_json, ...) are filled with
+        their defaults.
+        """
+        assert self._conn is not None
+        new_columns = list(_REVIEW_COLUMN_DEFAULTS)
+        select_exprs = []
+        for name in new_columns:
+            if name == "target_kind":
+                select_exprs.append("'pr'")
+            elif name == "subject_key":
+                if "subject_key" in old_columns:
+                    select_exprs.append('"subject_key"')
+                elif "pr_id" in old_columns:
+                    select_exprs.append(
+                        "CASE WHEN \"pr_id\" IS NULL THEN '' ELSE 'pr:' || \"pr_id\" END"
+                    )
+                else:
+                    select_exprs.append("''")
+            elif name in old_columns:
+                select_exprs.append(f'"{name}"')
+            else:
+                select_exprs.append(_REVIEW_COLUMN_DEFAULTS[name])
+        column_list = ", ".join(f'"{name}"' for name in new_columns)
+        select_list = ", ".join(select_exprs)
+        self._conn.execute("BEGIN")
+        try:
+            self._conn.execute("ALTER TABLE reviews RENAME TO reviews_old")
+            self._conn.execute(_REVIEWS_TABLE_SQL)
+            self._conn.execute(
+                f"INSERT INTO reviews ({column_list}) SELECT {select_list} FROM reviews_old"
+            )
+            self._conn.execute("DROP TABLE reviews_old")
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
 
     # ── Pull requests ──────────────────────────────────────────────
 
@@ -448,7 +555,11 @@ class Database:
         return Review(
             id=row["id"],
             repo=row["repo"],
+            target_kind=row["target_kind"],
+            subject_key=row["subject_key"],
             pr_id=row["pr_id"],
+            branch=row["branch"] or "",
+            base_branch=row["base_branch"] or "",
             source_commit=row["source_commit"],
             run_no=row["run_no"],
             status=row["status"],
@@ -475,9 +586,9 @@ class Database:
         )
 
     def get_reviews(self, repo: str, pr_id: int) -> list[Review]:
-        """Every run for one pull request, newest first."""
+        """Every PR run for one pull request, newest first."""
         rows = self._connect().execute(
-            "SELECT * FROM reviews WHERE repo=? AND pr_id=? "
+            "SELECT * FROM reviews WHERE repo=? AND target_kind='pr' AND pr_id=? "
             "ORDER BY created_at DESC, id DESC",
             (repo, pr_id),
         ).fetchall()
@@ -492,11 +603,33 @@ class Database:
     def get_reviews_for_commit(
         self, repo: str, pr_id: int, source_commit: str
     ) -> list[Review]:
-        """Every run of one commit, newest first."""
+        """Every PR run of one commit, newest first."""
         rows = self._connect().execute(
-            "SELECT * FROM reviews WHERE repo=? AND pr_id=? AND source_commit=? "
+            "SELECT * FROM reviews WHERE repo=? AND target_kind='pr' "
+            "AND pr_id=? AND source_commit=? "
             "ORDER BY created_at DESC, id DESC",
             (repo, pr_id, source_commit),
+        ).fetchall()
+        return [self._row_to_review(row) for row in rows]
+
+    def get_local_reviews(self, repo: str, branch: str) -> list[Review]:
+        """Every local run for one branch, newest first."""
+        rows = self._connect().execute(
+            "SELECT * FROM reviews WHERE repo=? AND target_kind='local' "
+            "AND branch=? ORDER BY created_at DESC, id DESC",
+            (repo, branch),
+        ).fetchall()
+        return [self._row_to_review(row) for row in rows]
+
+    def get_local_reviews_for_commit(
+        self, repo: str, branch: str, source_commit: str, base_branch: str
+    ) -> list[Review]:
+        """Every local run of one branch+commit+base, newest first."""
+        rows = self._connect().execute(
+            "SELECT * FROM reviews WHERE repo=? AND target_kind='local' "
+            "AND branch=? AND source_commit=? AND base_branch=? "
+            "ORDER BY created_at DESC, id DESC",
+            (repo, branch, source_commit, base_branch),
         ).fetchall()
         return [self._row_to_review(row) for row in rows]
 
@@ -504,23 +637,45 @@ class Database:
         self,
         *,
         repo: str,
-        pr_id: int,
+        pr_id: int | None = None,
+        target_kind: str = "pr",
+        branch: str = "",
+        base_branch: str = "",
         source_commit: str,
         model: str,
         prompt_version: int | None,
     ) -> Review:
-        """Queue one run of a commit. run_no counts from one per commit."""
+        """Queue one run of a commit. run_no counts from one per target commit."""
+        if target_kind == "pr":
+            if pr_id is None:
+                raise ValueError("a PR review requires pr_id")
+            if branch or base_branch:
+                raise ValueError("a PR review cannot carry branch/base_branch")
+            subject_key = f"pr:{pr_id}"
+        elif target_kind == "local":
+            if pr_id is not None:
+                raise ValueError("a local review cannot carry pr_id")
+            if not branch:
+                raise ValueError("a local review requires branch")
+            if not base_branch:
+                raise ValueError("a local review requires base_branch")
+            subject_key = f"local:{branch}"
+        else:
+            raise ValueError(f"unknown target_kind {target_kind!r}")
+
         conn = self._connect()
         row = conn.execute(
             "SELECT COALESCE(MAX(run_no), 0) + 1 AS next_run FROM reviews "
-            "WHERE repo=? AND pr_id=? AND source_commit=?",
-            (repo, pr_id, source_commit),
+            "WHERE repo=? AND target_kind=? AND subject_key=? AND source_commit=?",
+            (repo, target_kind, subject_key, source_commit),
         ).fetchone()
         cursor = conn.execute(
-            "INSERT INTO reviews (repo, pr_id, source_commit, run_no, status, "
-            "stage, prompt_version, model, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO reviews (repo, target_kind, subject_key, pr_id, branch, "
+            "base_branch, source_commit, run_no, status, stage, prompt_version, "
+            "model, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
-                repo, pr_id, source_commit, int(row["next_run"]), "queued", "",
+                repo, target_kind, subject_key, pr_id, branch, base_branch,
+                source_commit, int(row["next_run"]), "queued", "",
                 prompt_version, model, time.time(),
             ),
         )

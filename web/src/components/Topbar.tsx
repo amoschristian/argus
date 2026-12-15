@@ -2,8 +2,11 @@ import type { JSX } from 'preact'
 import { RefreshCw, Search } from 'lucide-preact'
 
 interface TopbarProps {
+  title: string
+  searchPlaceholder?: string
   repos: string[]
   repo: string
+  showAll?: boolean
   query: string
   refreshing: boolean
   onRepo: (repo: string) => void
@@ -12,8 +15,11 @@ interface TopbarProps {
 }
 
 export function Topbar({
+  title,
+  searchPlaceholder = 'Search',
   repos,
   repo,
+  showAll = true,
   query,
   refreshing,
   onRepo,
@@ -23,7 +29,7 @@ export function Topbar({
   return (
     <header class="topbar">
       <div class="topbar-title">
-        <h1>Pull requests</h1>
+        <h1>{title}</h1>
       </div>
 
       <div class="topbar-actions">
@@ -32,7 +38,7 @@ export function Topbar({
           <input
             type="search"
             value={query}
-            placeholder="Search"
+            placeholder={searchPlaceholder}
             autocomplete="off"
             spellcheck={false}
             aria-label="Search"
@@ -41,14 +47,16 @@ export function Topbar({
         </label>
 
         <div class="segmented" role="group" aria-label="Repository">
-          <button
-            type="button"
-            class={repo === 'all' ? 'is-active' : ''}
-            aria-pressed={repo === 'all'}
-            onClick={() => onRepo('all')}
-          >
-            All
-          </button>
+          {showAll && (
+            <button
+              type="button"
+              class={repo === 'all' ? 'is-active' : ''}
+              aria-pressed={repo === 'all'}
+              onClick={() => onRepo('all')}
+            >
+              All
+            </button>
+          )}
           {repos.map((name) => (
             <button
               type="button"

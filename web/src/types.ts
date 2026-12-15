@@ -9,11 +9,16 @@ export type ReviewStatus =
   | 'done'
   | 'failed'
   | 'parse_failed'
+export type TargetKind = 'pr' | 'local'
 
 export interface RunningReview {
   review_id: number
+  target_kind: TargetKind
+  subject_key: string
   repo: string
-  pr_id: number
+  pr_id: number | null
+  branch: string | null
+  base_branch: string | null
   stage: string
   started_at: number
 }
@@ -28,6 +33,8 @@ export interface Status {
 }
 
 export interface PullRequest {
+  target_kind: 'pr'
+  subject_key: string
   id: number
   repo: string
   pr_id: number
@@ -57,7 +64,31 @@ export interface PullRequest {
   stale: boolean
 }
 
+export interface LocalBranch {
+  target_kind: 'local'
+  subject_key: string
+  repo: string
+  branch: string
+  base_branch: string
+  default_base: string
+  head_commit: string
+  commit_subject: string
+  current: boolean
+  updated_on: string
+  review_status: ReviewStatus
+  review_stage: string | null
+  risk_effective: RiskLevel | null
+  findings_count: number
+  critical_count: number
+  major_count: number
+  reviewed_at: number | null
+  stale: boolean
+  latest_review_id: number | null
+}
+
 export interface ReviewSummary {
+  target_kind: TargetKind
+  subject_key: string
   id: number
   source_commit: string
   run_no: number
@@ -104,9 +135,13 @@ export interface TicketGap {
 }
 
 export interface ReviewDetail {
+  target_kind: TargetKind
+  subject_key: string
   id: number
   repo: string
-  pr_id: number
+  pr_id: number | null
+  branch: string | null
+  base_branch: string | null
   source_commit: string
   run_no: number
   status: string
@@ -135,6 +170,36 @@ export interface PullRequestDetail extends PullRequest {
   reviews: ReviewSummary[]
   latest_review: ReviewDetail | null
 }
+
+export interface LocalBranchDetail {
+  target_kind: 'local'
+  subject_key: string
+  repo: string
+  branch: string
+  base_branch: string
+  default_base: string
+  head_commit: string
+  commit_subject: string
+  source_commit: string
+  source_branch: string
+  destination_branch: string
+  updated_on: string
+  current: boolean
+  review_status: ReviewStatus
+  review_stage: string | null
+  risk_effective: RiskLevel | null
+  findings_count: number
+  critical_count: number
+  major_count: number
+  reviewed_at: number | null
+  stale: boolean
+  reviews: ReviewSummary[]
+  latest_review: ReviewDetail | null
+}
+
+export type ReportTarget =
+  | { kind: 'pr'; repo: string; prId: number }
+  | { kind: 'local'; repo: string; branch: string }
 
 export type ScopeFilter = 'all' | 'payroll'
 export type ReviewFilter = 'all' | 'unreviewed' | 'reviewed'

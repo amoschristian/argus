@@ -5,7 +5,8 @@ stages, each recorded on the row so `/api/status` and the board can say where it
 is:
 
   fetch     update the clone's remote refs for the destination and source
-            branch. Never checks anything out in the user's working tree.
+            branch (for a local branch only the base is fetched). Never checks
+            anything out in the user's working tree.
   worktree  add a detached worktree at the reviewed commit under /tmp, so the
             review sees exactly that commit and nothing else.
   agent     run `opencode run --agent reviewer` inside it, read-only.
@@ -120,7 +121,7 @@ async def _worker_loop() -> None:
 
 
 def enqueue(repo: str, pr_id: int, source_commit: str, force: bool) -> tuple[Review, bool]:
-    """Queue a review or reuse a finished one. True when a row was created."""
+    """Queue a PR review or reuse a finished one. True when a row was created."""
     if _database is None or _config is None or _queue is None:
         raise RuntimeError("review runner is not started")
 
@@ -148,6 +149,41 @@ def enqueue(repo: str, pr_id: int, source_commit: str, force: bool) -> tuple[Rev
     return review, True
 
 
+def enqueue_local(
+    repo: str, branch: str, base_branch: str, source_commit: str, force: bool
+) -> tuple[Review, bool]:
+    """Queue a local branch review or reuse a finished one. True when created."""
+    if _database is None or _config is None or _queue is None:
+        raise RuntimeError("review runner is not started")
+
+    published = _database.get_local_reviews_for_commit(
+        repo, branch, source_commit, base_branch
+    )
+    for review in published:
+        if review.status in ("queued", "running"):
+            raise ReviewConflict(f"review {review.id} is already {review.status}")
+    if not force:
+        done = next((review for review in published if review.status == "done"), None)
+        if done is not None:
+            return done, False
+
+    review = _database.create_review(
+        repo=repo,
+        target_kind="local",
+        branch=branch,
+        base_branch=base_branch,
+        source_commit=source_commit,
+        model=_config.review.model,
+        prompt_version=PROMPT_VERSION,
+    )
+    _queue.put_nowait(review.id)
+    logger.info(
+        "review queued review=%s repo=%s branch=%s base=%s commit=%s run=%s",
+        review.id, repo, branch, base_branch, source_commit, review.run_no,
+    )
+    return review, True
+
+
 # ── one run ───────────────────────────────────────────────────────
 
 
@@ -160,22 +196,25 @@ async def _run_job(review_id: int) -> None:
     if review is None:
         logger.warning("review runner found no row review=%s", review_id)
         return
-    pull_request = database.get_pull_request(review.repo, review.pr_id)
-    if pull_request is None:
-        _fail(review_id, "pull request row missing", time.time())
-        logger.warning(
-            "review failed review=%s repo=%s pr=%s error=%s",
-            review_id, review.repo, review.pr_id, "pull request row missing",
-        )
-        return
+    pull_request = None
+    if review.target_kind == "pr":
+        pull_request = database.get_pull_request(review.repo, review.pr_id)
+        if pull_request is None:
+            message = "pull request row missing"
+            _fail(review_id, message, time.time())
+            logger.warning(
+                "review failed review=%s repo=%s %s error=%s",
+                review_id, review.repo, _subject(review), message,
+            )
+            return
 
     repository = _configured_repo(review.repo)
     if repository is None:
         message = f"repository {review.repo!r} is not configured"
         _fail(review_id, message, time.time())
         logger.warning(
-            "review failed review=%s repo=%s pr=%s error=%s",
-            review_id, review.repo, review.pr_id, message,
+            "review failed review=%s repo=%s %s error=%s",
+            review_id, review.repo, _subject(review), message,
         )
         return
 
@@ -183,7 +222,11 @@ async def _run_job(review_id: int) -> None:
     running_review = {
         "review_id": review.id,
         "repo": review.repo,
+        "target_kind": review.target_kind,
+        "subject_key": review.subject_key,
         "pr_id": review.pr_id,
+        "branch": review.branch or None,
+        "base_branch": review.base_branch or None,
         "stage": "fetch",
         "started_at": started_at,
     }
@@ -191,8 +234,8 @@ async def _run_job(review_id: int) -> None:
         review_id, status="running", stage="fetch", started_at=started_at, error=""
     )
     logger.info(
-        "review started review=%s repo=%s pr=%s commit=%s",
-        review_id, review.repo, review.pr_id, review.source_commit,
+        "review started review=%s repo=%s %s commit=%s",
+        review_id, review.repo, _subject(review), review.source_commit,
     )
 
     worktree = REVIEW_TMP_ROOT / f"run-{review_id}" / "wt"
@@ -208,15 +251,27 @@ async def _run_job(review_id: int) -> None:
     findings = 0
 
     try:
-        destination = _validate_ref(pull_request.destination_branch, "destination branch")
-        source = _validate_ref(pull_request.source_branch, "source branch")
-        commit = _validate_ref(review.source_commit, "source commit")
-
-        await _git(
-            local_path,
-            ["fetch", "origin", destination, source],
-            FETCH_TIMEOUT_SECONDS,
-        )
+        if review.target_kind == "local":
+            destination = _validate_ref(review.base_branch, "base branch")
+            source = _validate_ref(review.branch, "branch")
+            commit = _validate_ref(review.source_commit, "source commit")
+            # The local source commit already exists; only the base needs the
+            # remote-tracking ref refreshed.
+            await _git(
+                local_path,
+                ["fetch", "origin", destination],
+                FETCH_TIMEOUT_SECONDS,
+            )
+        else:
+            assert pull_request is not None
+            destination = _validate_ref(pull_request.destination_branch, "destination branch")
+            source = _validate_ref(pull_request.source_branch, "source branch")
+            commit = _validate_ref(review.source_commit, "source commit")
+            await _git(
+                local_path,
+                ["fetch", "origin", destination, source],
+                FETCH_TIMEOUT_SECONDS,
+            )
 
         _stage(review_id, "worktree")
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -239,23 +294,44 @@ async def _run_job(review_id: int) -> None:
         if not changed_files:
             raise ReviewError(f"empty diff origin/{destination}...{commit}")
 
-        description = await _fetch_description(review.repo, review.pr_id)
+        if review.target_kind == "local":
+            description = ""
+        else:
+            assert pull_request is not None
+            description = await _fetch_description(review.repo, review.pr_id)
         commit_messages = await _fetch_commit_messages(local_path, destination, commit)
 
         _stage(review_id, "agent")
-        prompt = build_prompt(
-            repo=review.repo,
-            pr_id=review.pr_id,
-            title=pull_request.title,
-            url=pull_request.url,
-            author=pull_request.author,
-            source_branch=pull_request.source_branch,
-            destination_branch=pull_request.destination_branch,
-            source_commit=full_commit,
-            description=description,
-            changed_files=changed_files,
-            commit_messages=commit_messages,
-        )
+        if review.target_kind == "local":
+            prompt = build_prompt(
+                repo=review.repo,
+                target_kind="local",
+                pr_id=None,
+                title=source,
+                url="",
+                author="",
+                source_branch=source,
+                destination_branch=destination,
+                source_commit=full_commit,
+                description=description,
+                changed_files=changed_files,
+                commit_messages=commit_messages,
+            )
+        else:
+            assert pull_request is not None
+            prompt = build_prompt(
+                repo=review.repo,
+                pr_id=review.pr_id,
+                title=pull_request.title,
+                url=pull_request.url,
+                author=pull_request.author,
+                source_branch=pull_request.source_branch,
+                destination_branch=pull_request.destination_branch,
+                source_commit=full_commit,
+                description=description,
+                changed_files=changed_files,
+                commit_messages=commit_messages,
+            )
         returncode, stdout, stderr = await _run_agent(
             worktree, prompt, _config.review.timeout_seconds
         )
@@ -384,20 +460,27 @@ def _finish(review: Review, terminal: dict, started_at: float, findings: int) ->
 
     if outcome["status"] == "done":
         logger.info(
-            "review done review=%s repo=%s pr=%s risk=%s findings=%s duration=%ss",
-            review.id, review.repo, review.pr_id, outcome["risk_effective"] or "-",
+            "review done review=%s repo=%s %s risk=%s findings=%s duration=%ss",
+            review.id, review.repo, _subject(review),
+            outcome["risk_effective"] or "-",
             findings, round(time.time() - started_at, 1),
         )
     elif outcome["status"] == "parse_failed":
         logger.warning(
-            "review parse failed review=%s repo=%s pr=%s",
-            review.id, review.repo, review.pr_id,
+            "review parse failed review=%s repo=%s %s",
+            review.id, review.repo, _subject(review),
         )
     else:
         logger.warning(
-            "review failed review=%s repo=%s pr=%s error=%s",
-            review.id, review.repo, review.pr_id, error,
+            "review failed review=%s repo=%s %s error=%s",
+            review.id, review.repo, _subject(review), error,
         )
+
+
+def _subject(review: Review) -> str:
+    if review.target_kind == "local":
+        return f"branch={review.branch} base={review.base_branch}"
+    return f"pr={review.pr_id}"
 
 
 def _configured_repo(name: str) -> Repo | None:

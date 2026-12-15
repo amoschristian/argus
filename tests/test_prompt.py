@@ -23,15 +23,77 @@ def prompt(**overrides) -> str:
     return build_prompt(**args)
 
 
+def local_prompt(**overrides) -> str:
+    args = {
+        "repo": "theomarshal/yuvohub",
+        "pr_id": None,
+        "target_kind": "local",
+        "title": "feature/PAYROLL-7001",
+        "url": "",
+        "author": "",
+        "source_branch": "feature/PAYROLL-7001",
+        "destination_branch": "uat",
+        "source_commit": "316c47d1eed7",
+        "description": "",
+        "changed_files": ["apps/payroll/my/calculators/overtime.py"],
+        "commit_messages": "PAYROLL-7001: skip rest days",
+    }
+    args.update(overrides)
+    return build_prompt(**args)
+
+
 class PromptVersionTest(unittest.TestCase):
-    def test_version_is_six(self):
-        self.assertEqual(PROMPT_VERSION, 6)
+    def test_version_is_seven(self):
+        self.assertEqual(PROMPT_VERSION, 7)
 
     def test_starts_with_self_review_mention(self):
         self.assertTrue(prompt().startswith("@self-review\n"))
+        self.assertTrue(local_prompt().startswith("@self-review\n"))
 
     def test_forbids_running_tests(self):
         self.assertIn("Do not run tests", prompt())
+        self.assertIn("Do not run tests", local_prompt())
+
+
+class LocalPromptTest(unittest.TestCase):
+    def test_local_prompt_says_local_branch_not_pull_request(self):
+        text = local_prompt()
+        self.assertIn("Review the local branch below", text)
+        self.assertIn("## Local branch", text)
+        self.assertNotIn("## Pull request", text)
+        self.assertNotIn("## Description", text)
+        self.assertNotIn("PR: #", text)
+        self.assertNotIn("URL:", text)
+        self.assertNotIn("Author:", text)
+        self.assertNotIn("pull-requests/", text)
+
+    def test_local_header_has_repo_branch_base_commit_and_ticket(self):
+        text = local_prompt()
+        header = text.split("## Local branch", 1)[1].split("## Commits", 1)[0]
+        self.assertIn("Repository: theomarshal/yuvohub", header)
+        self.assertIn("Branch: feature/PAYROLL-7001 → uat", header)
+        self.assertIn("Commit: 316c47d1eed7", header)
+        self.assertIn("Ticket: PAYROLL-7001", header)
+
+    def test_local_context_excludes_uncommitted_changes(self):
+        text = " ".join(local_prompt().split())
+        self.assertIn("This is a local branch review, not a pull request", text)
+        self.assertIn("checked out at commit 316c47d1eed7", text)
+        self.assertIn("origin/uat has already been fetched", text)
+        self.assertIn("uncommitted working-tree changes are NOT part of this review", text)
+
+    def test_local_keeps_commits_files_and_metadata_rules(self):
+        text = local_prompt()
+        self.assertIn("## Commits", text)
+        self.assertIn("PAYROLL-7001: skip rest days", text)
+        self.assertIn("## Changed files (1)", text)
+        self.assertIn("apps/payroll/my/calculators/overtime.py", text)
+        self.assertIn("Do not edit, write, create, delete, or fix any file", text)
+        self.assertIn("Do not run git fetch, git checkout, or switch branches", text)
+        block = text.split("```json", 1)[1].split("```", 1)[0]
+        self.assertIn('"risk_reason"', block)
+        self.assertIn('"ticket_gaps"', block)
+        self.assertNotIn('"findings"', block)
 
 
 class CommitsSectionTest(unittest.TestCase):

@@ -1,8 +1,19 @@
 import type { JSX } from 'preact'
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks'
-import type { PullRequestDetail, ReviewDetail } from '../types'
-import { getPullRequest, getReview, startReview } from '../lib/api'
-import { ticketOf, repoName } from '../lib/payrollGroups'
+import type {
+  LocalBranchDetail,
+  PullRequestDetail,
+  ReportTarget,
+  ReviewDetail,
+} from '../types'
+import {
+  getLocalBranch,
+  getPullRequest,
+  getReview,
+  startLocalReview,
+  startReview,
+} from '../lib/api'
+import { ticketOf, ticketOfBranch, repoName } from '../lib/payrollGroups'
 import { absoluteTime, relativeTime } from '../lib/time'
 import { formatModel } from '../lib/review'
 import { Elapsed } from './Elapsed'
@@ -16,13 +27,19 @@ import {
 } from './ReviewContent'
 
 interface ReportProps {
-  repo: string
-  prId: number
+  target: ReportTarget
   onBack: () => void
 }
 
-export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
-  const [detail, setDetail] = useState<PullRequestDetail | null>(null)
+type ReportDetail = PullRequestDetail | LocalBranchDetail
+
+export function Report({ target, onBack }: ReportProps): JSX.Element {
+  const kind = target.kind
+  const repo = target.repo
+  const prId = target.kind === 'pr' ? target.prId : null
+  const branch = target.kind === 'local' ? target.branch : null
+
+  const [detail, setDetail] = useState<ReportDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [selectedId, setSelectedId] = useState<number | null>(null)
@@ -34,7 +51,12 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
     async (silent = false) => {
       if (!silent) setLoading(true)
       try {
-        const data = await getPullRequest(repo, prId)
+        let data: ReportDetail
+        if (kind === 'pr' && prId !== null) {
+          data = await getPullRequest(repo, prId)
+        } else {
+          data = await getLocalBranch(repo, branch ?? '')
+        }
         setDetail(data)
         setError('')
       } catch (caught) {
@@ -43,7 +65,7 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
         setLoading(false)
       }
     },
-    [repo, prId],
+    [kind, repo, prId, branch],
   )
 
   useEffect(() => {
@@ -75,6 +97,13 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
     return latest
   }, [selectedId, latest, olderRun])
 
+  const prDetail = detail && kind === 'pr' ? (detail as PullRequestDetail) : null
+  const localDetail = detail && kind === 'local' ? (detail as LocalBranchDetail) : null
+  const localBase = localDetail ? localDetail.default_base || localDetail.base_branch : ''
+  const canStart = kind === 'pr' || Boolean(localBase)
+  const stale = Boolean(run && detail && run.source_commit !== detail.source_commit)
+  const ticket = prDetail ? ticketOf(prDetail) : localDetail ? ticketOfBranch(localDetail.branch) : null
+
   function selectRun(id: number) {
     setSelectedId(id)
     setActionError('')
@@ -86,10 +115,17 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
   }
 
   async function startRun(force: boolean) {
+    if (kind === 'local' && !localBase) {
+      setActionError('No base branch available to start a review.')
+      return
+    }
     setPending(true)
     setActionError('')
     try {
-      const result = await startReview(repo, prId, force)
+      const result =
+        kind === 'pr' && prId !== null
+          ? await startReview(repo, prId, force)
+          : await startLocalReview(repo, branch ?? '', localBase, force)
       if (result.status === 200 && result.review) {
         setSelectedId(result.review.id)
         setOlderRun(result.review)
@@ -105,20 +141,17 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
     }
   }
 
-  const stale = Boolean(run && detail && run.source_commit !== detail.source_commit)
-  const ticket = detail ? ticketOf(detail) : null
-
   return (
     <div class="report">
       <div class="report-bar">
         <button type="button" class="back" onClick={onBack}>
-          ← Pull requests
+          {kind === 'local' ? '← Local branches' : '← Pull requests'}
         </button>
         {run?.status === 'done' && !stale && (
           <button
             type="button"
             class="button button--primary button--small"
-            disabled={pending}
+            disabled={pending || !canStart}
             onClick={() => void startRun(true)}
           >
             Re-run
@@ -142,44 +175,76 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
           <header class="report-head">
             <div class="report-head-row">
               {ticket && <span class="report-ticket mono">{ticket}</span>}
-              <a
-                class="button button--small report-open"
-                href={detail.url}
-                target="_blank"
-                rel="noreferrer"
-                title="Open pull request"
-              >
-                Open pull request
-              </a>
+              {localDetail && <span class="badge badge--local">Local</span>}
+              {prDetail && (
+                <a
+                  class="button button--small report-open"
+                  href={prDetail.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="Open pull request"
+                >
+                  Open pull request
+                </a>
+              )}
             </div>
-            <h1 class="report-title">{detail.title}</h1>
+            <h1 class="report-title">
+              {prDetail ? prDetail.title : localDetail?.branch ?? ''}
+            </h1>
             <dl class="report-meta">
-              <div class="report-field">
-                <dt>Pull request</dt>
-                <dd>
-                  {repoName(detail.repo)} #{detail.pr_id}
-                </dd>
-              </div>
-              <div class="report-field">
-                <dt>Author</dt>
-                <dd>{detail.author || '—'}</dd>
-              </div>
-              <div class="report-field">
-                <dt>Updated</dt>
-                <dd title={absoluteTime(detail.updated_on)}>
-                  {relativeTime(detail.updated_on)}
-                </dd>
-              </div>
-              <div class="report-field">
-                <dt>Branch</dt>
-                <dd class="report-field-id">
-                  {detail.source_branch} → {detail.destination_branch}
-                </dd>
-              </div>
-              <div class="report-field">
-                <dt>Commit</dt>
-                <dd class="report-field-id">{detail.source_commit.slice(0, 12)}</dd>
-              </div>
+              {prDetail ? (
+                <>
+                  <div class="report-field">
+                    <dt>Pull request</dt>
+                    <dd>
+                      {repoName(prDetail.repo)} #{prDetail.pr_id}
+                    </dd>
+                  </div>
+                  <div class="report-field">
+                    <dt>Author</dt>
+                    <dd>{prDetail.author || '—'}</dd>
+                  </div>
+                  <div class="report-field">
+                    <dt>Updated</dt>
+                    <dd title={absoluteTime(detail.updated_on)}>
+                      {relativeTime(detail.updated_on)}
+                    </dd>
+                  </div>
+                  <div class="report-field">
+                    <dt>Branch</dt>
+                    <dd class="report-field-id">
+                      {detail.source_branch} → {detail.destination_branch}
+                    </dd>
+                  </div>
+                  <div class="report-field">
+                    <dt>Commit</dt>
+                    <dd class="report-field-id">{detail.source_commit.slice(0, 12)}</dd>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div class="report-field">
+                    <dt>Repository</dt>
+                    <dd>{repoName(detail.repo)}</dd>
+                  </div>
+                  <div class="report-field">
+                    <dt>Branch</dt>
+                    <dd class="report-field-id">
+                      {detail.source_branch} → {localBase || '—'}
+                    </dd>
+                  </div>
+                  <div class="report-field">
+                    <dt>Commit</dt>
+                    <dd class="report-field-id">{detail.source_commit.slice(0, 12)}</dd>
+                  </div>
+                  <div class="report-field">
+                    <dt>Updated</dt>
+                    <dd title={absoluteTime(detail.updated_on)}>
+                      {relativeTime(detail.updated_on)}
+                    </dd>
+                  </div>
+                </>
+              )}
               {run?.status === 'done' && (
                 <div class="report-field">
                   <dt>Reviewed</dt>
@@ -224,7 +289,7 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
               <button
                 type="button"
                 class="button button--small"
-                disabled={pending}
+                disabled={pending || !canStart}
                 onClick={() => void startRun(true)}
               >
                 Re-run
@@ -233,6 +298,9 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
           )}
 
           {actionError && <p class="action-error">{actionError}</p>}
+          {kind === 'local' && !canStart && !actionError && (
+            <p class="action-error">No base branch available to start a review.</p>
+          )}
 
           {run === null && (
             <section class="panel review-empty">
@@ -242,7 +310,7 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
               <button
                 type="button"
                 class="button button--primary"
-                disabled={pending}
+                disabled={pending || !canStart}
                 onClick={() => void startRun(false)}
               >
                 Self-review
@@ -271,7 +339,7 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
                 <button
                   type="button"
                   class="button button--primary"
-                  disabled={pending}
+                  disabled={pending || !canStart}
                   onClick={() => void startRun(true)}
                 >
                   Re-run

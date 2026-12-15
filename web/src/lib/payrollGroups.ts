@@ -33,6 +33,11 @@ export function ticketOf(pr: PullRequest): string | null {
   return inBranch ? inBranch[1] : null
 }
 
+export function ticketOfBranch(branch: string): string | null {
+  const match = branch.match(TICKET)
+  return match ? match[1] : null
+}
+
 function repoRank(pr: PullRequest): number {
   const rank = REPO_ORDER.indexOf(repoName(pr.repo))
   return rank === -1 ? REPO_ORDER.length : rank
