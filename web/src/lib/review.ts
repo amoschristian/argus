@@ -50,7 +50,9 @@ const MODEL_NAMES: Array<[string, string]> = [
   ['deepseek-v4-flash', 'DeepSeek V4 Flash'],
   ['muse-ember-1.1', 'Muse Ember 1.1'],
   ['muse-ember', 'Muse Ember'],
+  ['claude-opus-5-5', 'Claude Opus 5.5'],
   ['claude-sonnet-5-5', 'Claude Sonnet 5.5'],
+  ['claude-haiku-5-5', 'Claude Haiku 5.5'],
   ['claude-sonnet-5', 'Claude Sonnet 5'],
   ['claude-opus', 'Claude Opus'],
 ]

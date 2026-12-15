@@ -42,7 +42,12 @@
     "jevThreshold": 0.6
   },
   "review": {
-    "model": "commandcode/deepseek/deepseek-v4.1-flash#high",
+    "runner": "claude",
+    "model": "claude-opus-5-5",
+    "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+    "autoHighFiles": 25,
+    "autoHighLines": 1500,
+    "opencodeModel": "commandcode/deepseek/deepseek-v4.1-flash#high",
     "timeoutSeconds": 1800,
     "promptVersion": 7
   }

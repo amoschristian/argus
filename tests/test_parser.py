@@ -3,7 +3,13 @@
 import json
 import unittest
 
-from argus.parser import extract_text, extract_usage, parse_review
+from argus.parser import (
+    extract_text,
+    extract_text_claude,
+    extract_usage,
+    extract_usage_claude,
+    parse_review,
+)
 
 
 MESSY_REVIEW = """Reviewed: 316c47d1eed7, whole branch
@@ -798,3 +804,83 @@ class ExtractUsageTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# A trimmed `claude -p --output-format stream-json --verbose` run: a tool call,
+# its (denied) result, thinking, the final text, and the closing result event.
+CLAUDE_STREAM = "\n".join(
+    json.dumps(event)
+    for event in [
+        {"type": "system", "subtype": "init", "model": "claude-haiku-5-5",
+         "tools": ["Bash", "Glob", "Grep", "Read"], "permissionMode": "dontAsk"},
+        {"type": "assistant", "message": {
+            "id": "msg_1", "role": "assistant",
+            "content": [{"type": "tool_use", "id": "toolu_1", "name": "Bash",
+                         "input": {"command": "git diff HEAD~1 HEAD"}}],
+            "usage": {"input_tokens": 6, "output_tokens": 16}}},
+        {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": False,
+             "content": "[Critical] not/a/finding.py:1 — tool output, not prose"}]}},
+        {"type": "assistant", "message": {
+            "id": "msg_2", "role": "assistant",
+            "content": [{"type": "thinking", "thinking": "secret reasoning",
+                         "signature": "abc"}],
+            "usage": {"input_tokens": 6, "output_tokens": 3}}},
+        {"type": "assistant", "message": {
+            "id": "msg_3", "role": "assistant",
+            "content": [{"type": "text", "text": "Self-review: one finding.\n"},
+                        {"type": "text", "text": "[Major] pay.py:2 — mean, not sum"}],
+            "usage": {"input_tokens": 6, "output_tokens": 40}}},
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}},
+        {"type": "result", "subtype": "success", "is_error": False, "num_turns": 3,
+         "result": "[Major] pay.py:2 — mean, not sum",
+         "total_cost_usd": 0.00205357,
+         "usage": {"input_tokens": 6, "output_tokens": 1064,
+                   "cache_read_input_tokens": 25077,
+                   "cache_creation_input_tokens": 6351,
+                   "output_tokens_details": {"thinking_tokens": 184}}},
+    ]
+)
+
+
+class ClaudeStreamTest(unittest.TestCase):
+    def test_text_is_assistant_prose_only_and_not_duplicated_by_result(self):
+        text = extract_text_claude(CLAUDE_STREAM)
+        self.assertEqual(
+            text, "Self-review: one finding.\n[Major] pay.py:2 — mean, not sum"
+        )
+        self.assertNotIn("secret reasoning", text)
+        self.assertNotIn("tool output", text)
+        self.assertEqual(text.count("mean, not sum"), 1)
+
+    def test_text_falls_back_to_result_then_raw_output(self):
+        only_result = json.dumps({"type": "result", "result": "from result"})
+        self.assertEqual(extract_text_claude(only_result), "from result")
+        self.assertEqual(extract_text_claude("plain output"), "plain output")
+        self.assertEqual(extract_text_claude(""), "")
+
+    def test_usage_comes_from_the_result_event(self):
+        usage = extract_usage_claude(CLAUDE_STREAM)
+        self.assertEqual(usage["cost_usd"], 0.002054)
+        self.assertEqual(
+            usage["tokens"],
+            {"input": 6, "output": 1064, "reasoning": 184,
+             "cache_read": 25077, "cache_write": 6351},
+        )
+
+    def test_usage_without_result_sums_assistant_messages_once_per_id(self):
+        lines = CLAUDE_STREAM.splitlines()
+        # Drop the result and repeat a message: ids are counted once.
+        truncated = "\n".join(lines[:-1] + [lines[1]])
+        usage = extract_usage_claude(truncated)
+        self.assertEqual(usage["cost_usd"], 0.0)
+        self.assertEqual(usage["tokens"]["output"], 16 + 3 + 40)
+
+    def test_odd_input_never_raises(self):
+        junk = "not json\n[1, 2]\n{\"type\": \"assistant\", \"message\": 5}\n" \
+               "{\"type\": \"result\", \"usage\": \"x\", \"total_cost_usd\": \"y\"}\n\n"
+        self.assertEqual(extract_text_claude(junk), junk)
+        usage = extract_usage_claude(junk)
+        self.assertEqual(usage["cost_usd"], 0.0)
+        self.assertEqual(sum(usage["tokens"].values()), 0)
+        self.assertEqual(extract_usage_claude(None)["cost_usd"], 0.0)  # type: ignore[arg-type]

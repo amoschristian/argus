@@ -1,7 +1,10 @@
 import type { JSX } from 'preact'
-import { useEffect, useState } from 'preact/hooks'
-import { ChevronRight, Wrench } from 'lucide-preact'
+import { createContext } from 'preact'
+import { useContext, useEffect, useState } from 'preact/hooks'
+import { ChevronRight, Copy, Wrench } from 'lucide-preact'
 import type { Finding, ReviewDetail } from '../types'
+import { locationUrl } from '../lib/bitbucket'
+import { copyText } from '../lib/clipboard'
 import { splitSentences } from '../lib/formatText'
 import {
   findingCounts,
@@ -55,8 +58,37 @@ export function RiskCard({ run }: { run: ReviewDetail }): JSX.Element {
   )
 }
 
-export function FindingsPanel({ findings }: { findings: Finding[] }): JSX.Element {
+type SeverityFilter = 'all' | 'security' | 'critical' | 'major' | 'other'
+
+const SEVERITY_LABELS: Array<{ tier: Exclude<SeverityFilter, 'all'>; label: string }> = [
+  { tier: 'security', label: 'Security' },
+  { tier: 'critical', label: 'Critical' },
+  { tier: 'major', label: 'Major' },
+  { tier: 'other', label: 'Other' },
+]
+
+/** Where location pills point: Bitbucket for PR runs, plain copy-able pills for local runs. */
+interface SourceInfo {
+  repo: string
+  commit: string
+  remote: boolean
+}
+
+const SourceContext = createContext<SourceInfo | null>(null)
+
+export function FindingsPanel({
+  findings,
+  repo,
+  commit,
+  remote,
+}: {
+  findings: Finding[]
+  repo: string
+  commit: string
+  remote: boolean
+}): JSX.Element {
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set())
+  const [severity, setSeverity] = useState<SeverityFilter>('all')
   const toggle = (index: number) =>
     setOpen((current) => {
       const next = new Set(current)
@@ -64,45 +96,119 @@ export function FindingsPanel({ findings }: { findings: Finding[] }): JSX.Elemen
       else next.add(index)
       return next
     })
-  const allOpen = findings.length > 0 && findings.every((_, index) => open.has(index))
+
+  const tierCounts: Record<SeverityFilter, number> = {
+    all: findings.length,
+    security: 0,
+    critical: 0,
+    major: 0,
+    other: 0,
+  }
+  for (const finding of findings) tierCounts[severityTier(finding.severity)] += 1
+  const chips = SEVERITY_LABELS.filter((item) => tierCounts[item.tier] > 0)
+  // Keep original indices so numbering and open state survive filtering.
+  const shown = findings
+    .map((finding, index) => ({ finding, index }))
+    .filter((item) => severity === 'all' || severityTier(item.finding.severity) === severity)
+  const allOpen = shown.length > 0 && shown.every((item) => open.has(item.index))
 
   return (
-    <section class="panel">
-      <div class="panel-head">
-        <h2>Findings</h2>
-        <div class="panel-head-side">
-          <span class="panel-count mono">{findings.length}</span>
-          {findings.length > 0 && (
-            <button
-              type="button"
-              class="button button--ghost button--small"
-              onClick={() =>
-                setOpen(
-                  allOpen ? new Set() : new Set(findings.map((_, index) => index)),
-                )
-              }
-            >
-              {allOpen ? 'Collapse all' : 'Expand all'}
-            </button>
-          )}
+    <SourceContext.Provider value={{ repo, commit, remote }}>
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Findings</h2>
+          <div class="panel-head-side">
+            <span class="panel-count mono">{findings.length}</span>
+            {shown.length > 0 && (
+              <button
+                type="button"
+                class="button button--ghost button--small"
+                onClick={() => {
+                  const next = new Set(open)
+                  for (const item of shown) {
+                    if (allOpen) next.delete(item.index)
+                    else next.add(item.index)
+                  }
+                  setOpen(next)
+                }}
+              >
+                {allOpen ? 'Collapse all' : 'Expand all'}
+              </button>
+            )}
+          </div>
         </div>
-      </div>
-      {findings.length === 0 ? (
-        <p class="findings-empty">No Security, Critical or Major findings</p>
-      ) : (
-        <ul class="findings-list">
-          {findings.map((finding, index) => (
-            <FindingRow
-              finding={finding}
-              index={index}
-              open={open.has(index)}
-              onToggle={() => toggle(index)}
-              key={`${finding.file ?? 'process'}:${index}`}
-            />
-          ))}
-        </ul>
-      )}
-    </section>
+        {chips.length > 1 && (
+          <div class="sev-filter" role="group" aria-label="Filter findings by severity">
+            {[{ tier: 'all' as const, label: 'All' }, ...chips].map((item) => (
+              <button
+                type="button"
+                key={item.tier}
+                class={`sev-chip${severity === item.tier ? ' is-active' : ''}`}
+                aria-pressed={severity === item.tier}
+                onClick={() => setSeverity(item.tier)}
+              >
+                {item.label}
+                <span class="sev-chip-count mono">{tierCounts[item.tier]}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {findings.length === 0 ? (
+          <p class="findings-empty">No Security, Critical or Major findings</p>
+        ) : (
+          <ul class="findings-list">
+            {shown.map(({ finding, index }) => (
+              <FindingRow
+                finding={finding}
+                index={index}
+                open={open.has(index)}
+                onToggle={() => toggle(index)}
+                key={`${finding.file ?? 'process'}:${index}`}
+              />
+            ))}
+          </ul>
+        )}
+      </section>
+    </SourceContext.Provider>
+  )
+}
+
+/** One finding as Markdown, ready to paste into a ticket or a PR comment. */
+function findingMarkdown(finding: Finding, location: string): string {
+  const lines: string[] = [`### ${finding.title || 'Untitled finding'}`, '']
+  lines.push(`**${finding.severity || 'Other'}** · \`${location}\``, '')
+  const summary = (finding.summary ?? '').trim()
+  const rootCause = points(finding.root_cause)
+  const when = points(finding.when)
+  const impact = points(finding.impact)
+  if (summary) lines.push(summary, '')
+  else if (finding.failure && rootCause.length === 0) lines.push(finding.failure.trim(), '')
+  if (when.length) lines.push('**When**', ...when.map((item) => `- ${item}`), '')
+  if (rootCause.length) lines.push('**Root cause**', ...rootCause.map((item, i) => `${i + 1}. ${item}`), '')
+  if (impact.length) lines.push('**Impact**', ...impact.map((item) => `- ${item}`), '')
+  const fix = (finding.fix ?? '').trim()
+  if (fix) lines.push('**Fix**', fix, '')
+  return lines.join('\n').trimEnd() + '\n'
+}
+
+function CopyFindingButton({ finding, location }: { finding: Finding; location: string }): JSX.Element {
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1600)
+    return () => clearTimeout(timer)
+  }, [copied])
+
+  return (
+    <button
+      type="button"
+      class="button button--ghost button--small finding-copy"
+      onClick={() => void copyText(findingMarkdown(finding, location)).then(setCopied)}
+    >
+      <Copy aria-hidden="true" />
+      {copied ? 'Copied' : 'Copy as Markdown'}
+    </button>
   )
 }
 
@@ -153,6 +259,9 @@ function FindingRow({
       </button>
       {open && (
         <div class="finding-body" id={`finding-body-${index}`}>
+          <div class="finding-tools">
+            <CopyFindingButton finding={finding} location={location} />
+          </div>
           {structured ? (
             <>
               {summary && (
@@ -263,6 +372,37 @@ function SentenceBlocks({ sentences }: { sentences: string[] }): JSX.Element {
   )
 }
 
+/** A path:lines reference: a Bitbucket link for PR runs, a click-to-copy pill otherwise. */
+function LocationPill({ text }: { text: string }): JSX.Element {
+  const source = useContext(SourceContext)
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1200)
+    return () => clearTimeout(timer)
+  }, [copied])
+
+  const href = source?.remote ? locationUrl(source.repo, source.commit, text) : null
+  if (href) {
+    return (
+      <a class="finding-loc finding-loc--link" href={href} target="_blank" rel="noreferrer" title="Open in Bitbucket">
+        {text}
+      </a>
+    )
+  }
+  return (
+    <button
+      type="button"
+      class="finding-loc finding-loc--copy"
+      title="Click to copy"
+      onClick={() => void copyText(text).then(setCopied)}
+    >
+      {copied ? 'Copied' : text}
+    </button>
+  )
+}
+
 const LOCATION_SOURCE = String.raw`[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+:\d+(?:[-,]\d+)*`
 const LOCATION_EXACT = new RegExp(`^${LOCATION_SOURCE}$`)
 const LOCATION_SPLIT = new RegExp(`(${LOCATION_SOURCE})`)
@@ -279,9 +419,7 @@ function InlineText({ text }: { text: string }): JSX.Element {
         if (part.length > 1 && part.startsWith('`') && part.endsWith('`')) {
           const inner = part.slice(1, -1)
           return LOCATION_EXACT.test(inner) ? (
-            <span class="finding-loc" key={`span-${index}`}>
-              {inner}
-            </span>
+            <LocationPill key={`span-${index}`} text={inner} />
           ) : (
             <code key={`span-${index}`}>{inner}</code>
           )
@@ -290,9 +428,7 @@ function InlineText({ text }: { text: string }): JSX.Element {
           <span key={`text-${index}`}>
             {part.split(LOCATION_SPLIT).map((chunk, chunkIndex) =>
               LOCATION_EXACT.test(chunk) ? (
-                <span class="finding-loc" key={`loc-${index}-${chunkIndex}`}>
-                  {chunk}
-                </span>
+                <LocationPill key={`loc-${index}-${chunkIndex}`} text={chunk} />
               ) : (
                 <span key={`txt-${index}-${chunkIndex}`}>{chunk}</span>
               ),
@@ -380,32 +516,10 @@ function CopyButton({ text }: { text: string }): JSX.Element {
   }, [copied])
 
   return (
-    <button type="button" class="button button--small" onClick={() => void copy(text, setCopied)}>
+    <button type="button" class="button button--small" onClick={() => void copyText(text).then(setCopied)}>
       {copied ? 'Copied' : 'Copy'}
     </button>
   )
-}
-
-async function copy(text: string, done: (copied: boolean) => void): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text)
-    done(true)
-    return
-  } catch {
-    // clipboard permission can be absent; fall through to a selection copy
-  }
-  const area = document.createElement('textarea')
-  area.value = text
-  area.style.position = 'fixed'
-  area.style.opacity = '0'
-  document.body.appendChild(area)
-  area.select()
-  try {
-    document.execCommand('copy')
-    done(true)
-  } finally {
-    document.body.removeChild(area)
-  }
 }
 
 function useUat(storageKey: string): { checked: string[]; toggle: (item: string) => void } {

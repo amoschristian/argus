@@ -163,6 +163,30 @@ class LocalRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(reviewer.running_review)
         self.assertTrue((self.repo_path / "uncommitted.txt").is_file())
 
+    async def test_auto_effort_is_resolved_on_the_row_before_the_agent_runs(self):
+        review = self.database.create_review(
+            repo=self.repo_name,
+            target_kind="local",
+            branch="feature/PAYROLL-1",
+            base_branch="uat",
+            source_commit=self.feature_commit,
+            model="claude-opus-5-5#auto",
+            prompt_version=7,
+        )
+        seen = {}
+
+        async def fake_agent(worktree: Path, prompt: str, timeout: int):
+            row = self.database.get_review(review.id)
+            seen["model"] = row.model
+            seen["live"] = reviewer.running_review["model"]
+            return 0, CLEAN_REPORT, ""
+
+        reviewer._run_agent = fake_agent
+        await reviewer._run_job(review.id)
+        self.assertEqual(seen, {"model": "claude-opus-5-5#medium",
+                                "live": "claude-opus-5-5#medium"})
+        self.assertEqual(self.database.get_review(review.id).model, "claude-opus-5-5#medium")
+
     async def test_local_run_failure_closes_row_and_cleans_up(self):
         review = self.database.create_review(
             repo=self.repo_name,

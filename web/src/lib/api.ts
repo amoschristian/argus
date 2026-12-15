@@ -6,6 +6,7 @@ import type {
   ReviewDetail,
   Status,
 } from '../types'
+import { reviewRequestOptions } from './reviewOptions'
 
 export class ApiError extends Error {
   status: number
@@ -56,6 +57,8 @@ export function getReview(reviewId: number): Promise<ReviewDetail> {
   return getJson<ReviewDetail>(`/api/reviews/${reviewId}`)
 }
 
+// startReview and startLocalReview send the model and effort picked in the
+// sidebar (lib/reviewOptions.ts), so every start, re-run and retry carries them.
 export interface ReviewStart {
   /** 200 = a finished run already exists, 202 = a new run was queued, 409 = one is in flight. */
   status: number
@@ -71,7 +74,7 @@ export async function startReview(
   const response = await fetch(`/api/prs/${repo}/${prId}/review`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({ force }),
+    body: JSON.stringify({ force, ...reviewRequestOptions() }),
   })
   if (response.status === 200 || response.status === 202 || response.status === 409) {
     const body = await response.json().catch(() => ({}))
@@ -96,7 +99,7 @@ export async function startLocalReview(
   const response = await fetch('/api/local/reviews', {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({ repo, branch, base, force }),
+    body: JSON.stringify({ repo, branch, base, force, ...reviewRequestOptions() }),
   })
   if (response.status === 200 || response.status === 202 || response.status === 409) {
     const body = await response.json().catch(() => ({}))

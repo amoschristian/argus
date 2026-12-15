@@ -21,6 +21,18 @@ export interface RunningReview {
   base_branch: string | null
   stage: string
   started_at: number
+  /** Stored `<model>#<effort>` the run is using, once its effort is resolved. */
+  model?: string
+}
+
+export interface ReviewOptionsInfo {
+  runner: 'claude' | 'opencode'
+  models: string[]
+  efforts: string[]
+  default_model: string
+  /** Auto effort turns high above this many changed files (0 = off). */
+  auto_high_files: number
+  auto_high_lines: number
 }
 
 export interface Status {
@@ -30,6 +42,7 @@ export interface Status {
   last_poll_changed: number | null
   open_count: number
   running_review: false | RunningReview
+  review_options?: ReviewOptionsInfo
 }
 
 export interface PullRequest {

@@ -4,11 +4,9 @@ import type {
   LocalBranch,
   PullRequest,
   ReportTarget,
-  ReviewFilter,
   ReviewStatus,
-  RiskFilter,
   RiskLevel,
-  ScopeFilter,
+  RunningReview,
   Status,
   TargetFilter,
   TargetKind,
@@ -16,17 +14,38 @@ import type {
 import {
   getLocalBranches,
   getPullRequests,
+  getReview,
   getStatus,
   refreshPolls,
   startLocalReview,
   startReview,
 } from './lib/api'
-import { groupPullRequests, repoName, ticketOf, ticketOfBranch } from './lib/payrollGroups'
-import { Sidebar, type SidebarCounts } from './components/Sidebar'
+import { notifyFinished, requestNotifyPermission } from './lib/notify'
+import {
+  groupPullRequests,
+  repoName,
+  sortBranches,
+  sortGroups,
+  ticketOf,
+  ticketOfBranch,
+} from './lib/payrollGroups'
+import {
+  boardRoute,
+  goBack,
+  navigate,
+  reportRoute,
+  useRoute,
+  type BoardFilters,
+} from './lib/route'
+import { Sidebar, type ActiveRun, type SidebarCounts } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
 import { Board } from './components/Board'
 import { LocalBoard, isHiddenLocalBranch, localKey } from './components/LocalBoard'
 import { Report } from './components/Report'
+import { SidebarToggle } from './components/SidebarToggle'
+import { StatsStrip, type StatTile } from './components/StatsStrip'
+import { FilterBar, type FilterChip } from './components/FilterBar'
+import { Toasts, type Toast } from './components/Toasts'
 
 function isUnreviewedStatus(status: ReviewStatus): boolean {
   return status === 'none' || status === 'failed' || status === 'parse_failed'
@@ -44,8 +63,36 @@ function targetOf(pr: PullRequest): Exclude<TargetFilter, 'all'> {
   return 'other'
 }
 
+function isActiveStatus(status: ReviewStatus): boolean {
+  return status === 'queued' || status === 'running'
+}
+
+function runTarget(run: RunningReview): ReportTarget {
+  return run.target_kind === 'local'
+    ? { kind: 'local', repo: run.repo, branch: run.branch ?? '' }
+    : { kind: 'pr', repo: run.repo, prId: run.pr_id ?? 0 }
+}
+
+function sameTarget(a: ReportTarget | null, b: ReportTarget): boolean {
+  if (!a || a.kind !== b.kind || a.repo !== b.repo) return false
+  return a.kind === 'pr' && b.kind === 'pr' ? a.prId === b.prId : a.kind === 'local' && b.kind === 'local' && a.branch === b.branch
+}
+
+/** Below this width the sidebar is an overlay drawer, not a docked column. */
+function isDrawer(): boolean {
+  return window.matchMedia('(max-width: 1279px)').matches
+}
+
 export function App(): JSX.Element {
-  const [mode, setMode] = useState<TargetKind>('pr')
+  // Wide screens keep the sidebar docked; narrow ones show it as a drawer on demand.
+  const [sidebarOpen, setSidebarOpen] = useState(() => !isDrawer())
+  const toggleSidebar = () => setSidebarOpen((current) => !current)
+  const route = useRoute()
+  const mode: TargetKind = route.mode
+  const filters = route.filters
+  const report = route.report
+  const { scope, review, risk, target, query, sort } = filters
+
   const [prs, setPrs] = useState<PullRequest[] | null>(null)
   const [localBranches, setLocalBranches] = useState<LocalBranch[] | null>(null)
   const [status, setStatus] = useState<Status | null>(null)
@@ -53,18 +100,16 @@ export function App(): JSX.Element {
   const [error, setError] = useState('')
   const [refreshing, setRefreshing] = useState(false)
 
-  const [scope, setScope] = useState<ScopeFilter>('all')
-  const [review, setReview] = useState<ReviewFilter>('all')
-  const [risk, setRisk] = useState<RiskFilter>('all')
-  const [target, setTarget] = useState<TargetFilter>('all')
-  const [repo, setRepo] = useState('all')
-  const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState<string[]>([])
   const [pending, setPending] = useState<Record<string, boolean>>({})
   const [actionErrors, setActionErrors] = useState<Record<string, string>>({})
+  const [toasts, setToasts] = useState<Toast[]>([])
 
-  const [report, setReport] = useState<ReportTarget | null>(null)
   const loadSeq = useRef(0)
+  const routeRef = useRef(route)
+  routeRef.current = route
+  const toastSeq = useRef(0)
+  const lastRun = useRef<{ run: RunningReview; label: string } | null>(null)
 
   const load = useCallback(
     async (silent = false) => {
@@ -95,6 +140,14 @@ export function App(): JSX.Element {
     [mode],
   )
 
+  // Switching between pull requests and local branches starts the board afresh.
+  useEffect(() => {
+    setExpanded([])
+    setActionErrors({})
+    setError('')
+    setLoading(true)
+  }, [mode])
+
   useEffect(() => {
     void load(false)
   }, [load])
@@ -104,8 +157,79 @@ export function App(): JSX.Element {
     return () => clearInterval(timer)
   }, [load])
 
-  const prCounts = useMemo<SidebarCounts>(() => {
-    const allGroups = groupPullRequests(prs ?? [])
+  function runLabel(run: RunningReview): string {
+    if (run.target_kind === 'local') return run.branch ?? repoName(run.repo)
+    const pr = (prs ?? []).find((item) => item.repo === run.repo && item.pr_id === run.pr_id)
+    return (pr && ticketOf(pr)) || `${repoName(run.repo)} #${run.pr_id}`
+  }
+
+  const runningReview = status && status.running_review ? status.running_review : null
+  const runningLabel = runningReview ? runLabel(runningReview) : ''
+
+  useEffect(() => {
+    document.title = runningReview ? `● Reviewing ${runningLabel} · Argus` : 'Argus'
+    return () => {
+      document.title = 'Argus'
+    }
+  }, [runningReview ? runningReview.review_id : 0, runningLabel])
+
+  function pushToast(toast: Omit<Toast, 'id'>) {
+    toastSeq.current += 1
+    const id = toastSeq.current
+    setToasts((current) => [...current.slice(-3), { ...toast, id }])
+  }
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((current) => current.filter((toast) => toast.id !== id))
+  }, [])
+
+  // A run that was in flight and no longer is has finished; ask the API how it ended.
+  useEffect(() => {
+    if (!status) return
+    const current = status.running_review || null
+    const previous = lastRun.current
+    if (previous && (!current || current.review_id !== previous.run.review_id)) {
+      void announceFinished(previous.run, previous.label)
+    }
+    lastRun.current = current ? { run: current, label: runLabel(current) } : null
+  }, [status])
+
+  async function announceFinished(run: RunningReview, label: string) {
+    let detail
+    try {
+      detail = await getReview(run.review_id)
+    } catch {
+      return
+    }
+    const where = runTarget(run)
+    const open = () => navigate(reportRoute(where))
+    if (detail.status === 'done') {
+      const count = detail.findings?.length ?? 0
+      const level = detail.risk_effective ?? detail.risk_model ?? 'Unknown'
+      const summary = `${level} · ${count} ${count === 1 ? 'finding' : 'findings'}`
+      notifyFinished('Review finished', `${label} · ${summary}`, open)
+      const current = routeRef.current
+      if (!document.hidden && sameTarget(current.report, where)) return
+      pushToast({
+        tone: 'success',
+        title: 'Review finished',
+        body: `${label} · ${summary}`,
+        action: { label: 'View report', run: open },
+      })
+    } else if (detail.status === 'failed' || detail.status === 'parse_failed') {
+      notifyFinished('Review failed', label, open)
+      pushToast({
+        tone: 'error',
+        title: 'Review failed',
+        body: label,
+        action: { label: 'View report', run: open },
+      })
+    }
+  }
+
+  const prCounts = useMemo<SidebarCounts | null>(() => {
+    if (prs === null) return null
+    const allGroups = groupPullRequests(prs)
     const riskCount = (level: RiskLevel) =>
       allGroups.filter((group) =>
         group.prs.some(
@@ -127,6 +251,9 @@ export function App(): JSX.Element {
       uat: targetCount('uat'),
       release: targetCount('release'),
       other: targetCount('other'),
+      reviewing: allGroups.filter((group) =>
+        group.prs.some((pr) => isActiveStatus(pr.review_status)),
+      ).length,
     }
   }, [prs])
 
@@ -135,7 +262,8 @@ export function App(): JSX.Element {
     [localBranches],
   )
 
-  const localCounts = useMemo<SidebarCounts>(() => {
+  const localCounts = useMemo<SidebarCounts | null>(() => {
+    if (localBranches === null) return null
     const branches = allLocalBranches
     const riskCount = (level: RiskLevel) =>
       branches.filter(
@@ -155,8 +283,9 @@ export function App(): JSX.Element {
       uat: 0,
       release: 0,
       other: 0,
+      reviewing: branches.filter((branch) => isActiveStatus(branch.review_status)).length,
     }
-  }, [allLocalBranches])
+  }, [localBranches, allLocalBranches])
 
   const counts = mode === 'pr' ? prCounts : localCounts
 
@@ -177,16 +306,13 @@ export function App(): JSX.Element {
     return Array.from(new Set(names))
   }, [mode, status, prs, localRepos])
 
-  useEffect(() => {
-    if (mode !== 'local') return
-    if (localRepos.length === 0) {
-      if (repo !== '') setRepo('')
-      return
-    }
-    if (repo === 'all' || !localRepos.includes(repo)) {
-      setRepo(localRepos[0])
-    }
-  }, [mode, localRepos, repo])
+  // Local mode always shows exactly one repository; the URL may name it or leave it out.
+  const repo =
+    mode === 'local'
+      ? localRepos.includes(filters.repo)
+        ? filters.repo
+        : (localRepos[0] ?? '')
+      : filters.repo
 
   const visible = useMemo(() => {
     const text = query.trim().toLowerCase()
@@ -211,7 +337,7 @@ export function App(): JSX.Element {
 
   const visibleLocal = useMemo(() => {
     const text = query.trim().toLowerCase()
-    return allLocalBranches.filter((branch) => {
+    const matching = allLocalBranches.filter((branch) => {
       if (review === 'unreviewed' && !isUnreviewedStatus(branch.review_status)) return false
       if (review === 'reviewed' && branch.review_status !== 'done') return false
       if (
@@ -231,26 +357,34 @@ export function App(): JSX.Element {
         ticketOfBranch(branch.branch) ?? '',
       ].some((value) => value.toLowerCase().includes(text))
     })
-  }, [allLocalBranches, review, risk, repo, query])
+    return sortBranches(matching, sort)
+  }, [allLocalBranches, review, risk, repo, query, sort])
 
-  const groups = useMemo(() => groupPullRequests(visible), [visible])
+  const groups = useMemo(() => sortGroups(groupPullRequests(visible), sort), [visible, sort])
+
+  // Filters and search replace the history entry; leaving a report pushes one.
+  function updateFilters(patch: Partial<BoardFilters>) {
+    navigate(boardRoute(mode, { ...filters, repo, ...patch }), { replace: !report })
+  }
+
+  function clearFilters() {
+    updateFilters({
+      scope: 'all',
+      review: 'all',
+      risk: 'all',
+      target: 'all',
+      query: '',
+      repo: mode === 'pr' ? 'all' : repo,
+    })
+  }
 
   function handleMode(next: TargetKind) {
-    if (next === mode) return
-    loadSeq.current += 1
-    setMode(next)
-    setReport(null)
-    setScope('all')
-    setReview('all')
-    setRisk('all')
-    setTarget('all')
-    setRepo(next === 'local' ? (localRepos[0] ?? '') : 'all')
-    setQuery('')
-    setExpanded([])
-    setPending({})
-    setActionErrors({})
-    setError('')
-    setLoading(true)
+    if (next === mode && !report) return
+    navigate(boardRoute(next))
+  }
+
+  function openReport(next: ReportTarget) {
+    navigate(reportRoute(next))
   }
 
   function toggleGroup(key: string) {
@@ -267,10 +401,11 @@ export function App(): JSX.Element {
       delete next[key]
       return next
     })
+    requestNotifyPermission()
     try {
       const result = await startReview(pr.repo, pr.pr_id, force)
       if (result.status === 200) {
-        setReport({ kind: 'pr', repo: pr.repo, prId: pr.pr_id })
+        openReport({ kind: 'pr', repo: pr.repo, prId: pr.pr_id })
       } else {
         await load(true)
       }
@@ -297,10 +432,11 @@ export function App(): JSX.Element {
       delete next[key]
       return next
     })
+    requestNotifyPermission()
     try {
       const result = await startLocalReview(branch.repo, branch.branch, base, force)
       if (result.status === 200) {
-        setReport({ kind: 'local', repo: branch.repo, branch: branch.branch })
+        openReport({ kind: 'local', repo: branch.repo, branch: branch.branch })
       } else {
         await load(true)
       }
@@ -325,9 +461,144 @@ export function App(): JSX.Element {
     }
   }
 
+  function handleBack() {
+    goBack(boardRoute(mode))
+    void load(true)
+  }
+
+  // Keyboard: / focuses search, Esc clears it or leaves a report, r refreshes.
+  const keyHandler = useRef<(event: KeyboardEvent) => void>(() => undefined)
+  keyHandler.current = (event) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return
+    const element = event.target as HTMLElement | null
+    const typing =
+      element !== null &&
+      (element.tagName === 'INPUT' ||
+        element.tagName === 'TEXTAREA' ||
+        element.tagName === 'SELECT' ||
+        element.isContentEditable)
+    if (event.key === 'Escape') {
+      if (typing) {
+        if (element && element.matches('[data-search]')) {
+          if (query) updateFilters({ query: '' })
+          else element.blur()
+        }
+        return
+      }
+      if (sidebarOpen && isDrawer()) setSidebarOpen(false)
+      else if (report) handleBack()
+      else if (query) updateFilters({ query: '' })
+      return
+    }
+    if (typing || report) return
+    if (event.key === '/') {
+      event.preventDefault()
+      document.querySelector<HTMLInputElement>('input[data-search]')?.focus()
+    } else if (event.key === 'r' && !refreshing) {
+      void handleRefresh()
+    }
+  }
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => keyHandler.current(event)
+    window.addEventListener('keydown', listener)
+    return () => window.removeEventListener('keydown', listener)
+  }, [])
+
+  const filterChips: FilterChip[] = []
+  if (mode === 'pr' && scope !== 'all') {
+    filterChips.push({ key: 'scope', label: 'Payroll', onRemove: () => updateFilters({ scope: 'all' }) })
+  }
+  if (review !== 'all') {
+    filterChips.push({
+      key: 'review',
+      label: review === 'unreviewed' ? 'Unreviewed' : 'Reviewed',
+      onRemove: () => updateFilters({ review: 'all' }),
+    })
+  }
+  if (risk !== 'all') {
+    filterChips.push({ key: 'risk', label: `${risk} risk`, onRemove: () => updateFilters({ risk: 'all' }) })
+  }
+  if (mode === 'pr' && target !== 'all') {
+    filterChips.push({
+      key: 'target',
+      label: target === 'uat' ? 'UAT' : target === 'release' ? 'Release' : 'Other target',
+      onRemove: () => updateFilters({ target: 'all' }),
+    })
+  }
+  if (mode === 'pr' && repo !== 'all') {
+    filterChips.push({ key: 'repo', label: repo, onRemove: () => updateFilters({ repo: 'all' }) })
+  }
+  if (query.trim()) {
+    filterChips.push({
+      key: 'query',
+      label: `\u201c${query.trim()}\u201d`,
+      onRemove: () => updateFilters({ query: '' }),
+    })
+  }
+
+  const unit = mode === 'pr' ? ['ticket', 'tickets'] : ['branch', 'branches']
+  const shownCount = mode === 'pr' ? groups.length : visibleLocal.length
+  const listLoaded = mode === 'pr' ? prs !== null : localBranches !== null
+  const summary = listLoaded ? `${shownCount} ${shownCount === 1 ? unit[0] : unit[1]}` : null
+
+  const noScopedFilter = scope === 'all' && review === 'all' && risk === 'all' && target === 'all'
+  const tiles: StatTile[] = [
+    {
+      key: 'all',
+      label: mode === 'pr' ? 'Open tickets' : 'Branches',
+      value: 'all',
+      active: noScopedFilter,
+      onClick: () => updateFilters({ scope: 'all', review: 'all', risk: 'all', target: 'all' }),
+    },
+    {
+      key: 'unreviewed',
+      label: 'Awaiting review',
+      value: 'unreviewed',
+      active: review === 'unreviewed',
+      onClick: () => updateFilters({ review: review === 'unreviewed' ? 'all' : 'unreviewed' }),
+    },
+    {
+      key: 'high',
+      label: 'High risk',
+      value: 'high',
+      tone: 'high',
+      active: risk === 'High',
+      onClick: () => updateFilters({ risk: risk === 'High' ? 'all' : 'High' }),
+    },
+    {
+      key: 'reviewing',
+      label: 'Reviewing now',
+      value: 'reviewing',
+      tone: 'running',
+      active: false,
+      disabledWhenZero: true,
+      onClick: () => {
+        if (runningReview) openReport(runTarget(runningReview))
+      },
+    },
+  ]
+
+  const activeRun: ActiveRun | null = runningReview
+    ? {
+        label: runningLabel,
+        stage: runningReview.stage,
+        startedAt: runningReview.started_at,
+        onOpen: () => openReport(runTarget(runningReview)),
+      }
+    : null
+
+  // A failed poll only replaces the board when there is nothing to show yet.
+  const boardError = error && !listLoaded ? error : ''
+
   return (
-    <div class="shell">
+    <div class={`shell${sidebarOpen ? ' sidebar-open' : ' sidebar-closed'}`}>
+      {sidebarOpen && (
+        <div class="sidebar-backdrop" aria-hidden="true" onClick={() => setSidebarOpen(false)} />
+      )}
       <Sidebar
+        onNavigate={() => {
+          if (isDrawer()) setSidebarOpen(false)
+        }}
         mode={mode}
         scope={scope}
         review={review}
@@ -335,23 +606,13 @@ export function App(): JSX.Element {
         target={target}
         counts={counts}
         status={status}
+        unreachable={Boolean(error)}
+        activeRun={activeRun}
         onMode={handleMode}
-        onScope={(next) => {
-          setScope(next)
-          setReport(null)
-        }}
-        onReview={(next) => {
-          setReview(next)
-          setReport(null)
-        }}
-        onRisk={(next) => {
-          setRisk(next)
-          setReport(null)
-        }}
-        onTarget={(next) => {
-          setTarget(next)
-          setReport(null)
-        }}
+        onScope={(next) => updateFilters({ scope: next })}
+        onReview={(next) => updateFilters({ review: next })}
+        onRisk={(next) => updateFilters({ risk: next })}
+        onTarget={(next) => updateFilters({ target: next })}
       />
 
       <div class="workspace">
@@ -364,15 +625,14 @@ export function App(): JSX.Element {
                   : `local:${report.repo}:${report.branch}`
               }
               target={report}
-              onBack={() => {
-                setReport(null)
-                void load(true)
-              }}
+              onBack={handleBack}
+              menu={<SidebarToggle open={sidebarOpen} onToggle={toggleSidebar} />}
             />
           </main>
         ) : (
           <>
             <Topbar
+              menu={<SidebarToggle open={sidebarOpen} onToggle={toggleSidebar} />}
               title={mode === 'pr' ? 'Pull requests' : 'Local branches'}
               searchPlaceholder={mode === 'local' ? 'Search branches' : 'Search'}
               repos={repos}
@@ -380,10 +640,17 @@ export function App(): JSX.Element {
               showAll={mode === 'pr'}
               query={query}
               refreshing={refreshing}
-              onRepo={setRepo}
-              onQuery={setQuery}
+              sort={sort}
+              onSort={(next) => updateFilters({ sort: next })}
+              onRepo={(next) => updateFilters({ repo: next })}
+              onQuery={(next) => updateFilters({ query: next })}
               onRefresh={() => void handleRefresh()}
             />
+
+            <div class="board-head">
+              <StatsStrip counts={counts} tiles={tiles} />
+              <FilterBar summary={summary} chips={filterChips} onClearAll={clearFilters} />
+            </div>
 
             <main class="content">
               {mode === 'pr' ? (
@@ -392,13 +659,15 @@ export function App(): JSX.Element {
                   expanded={expanded}
                   pending={pending}
                   actionErrors={actionErrors}
-                  runningReview={status ? status.running_review : null}
+                  runningReview={runningReview}
                   loading={loading}
-                  error={error}
+                  error={boardError}
                   totalPrs={prs?.length ?? 0}
+                  filterLabels={filterChips.map((chip) => chip.label)}
+                  onClearFilters={clearFilters}
                   onToggle={toggleGroup}
                   onSelfReview={(pr, force) => void handleSelfReview(pr, force)}
-                  onViewReport={(pr) => setReport({ kind: 'pr', repo: pr.repo, prId: pr.pr_id })}
+                  onViewReport={(pr) => openReport({ kind: 'pr', repo: pr.repo, prId: pr.pr_id })}
                   onRetry={() => void load(false)}
                 />
               ) : (
@@ -406,13 +675,15 @@ export function App(): JSX.Element {
                   branches={visibleLocal}
                   pending={pending}
                   actionErrors={actionErrors}
-                  runningReview={status ? status.running_review : null}
+                  runningReview={runningReview}
                   loading={loading}
-                  error={error}
+                  error={boardError}
                   totalBranches={allLocalBranches.length}
+                  filterLabels={filterChips.map((chip) => chip.label)}
+                  onClearFilters={clearFilters}
                   onSelfReview={(branch, force) => void handleLocalSelfReview(branch, force)}
                   onViewReport={(branch) =>
-                    setReport({ kind: 'local', repo: branch.repo, branch: branch.branch })
+                    openReport({ kind: 'local', repo: branch.repo, branch: branch.branch })
                   }
                   onRetry={() => void load(false)}
                 />
@@ -421,6 +692,8 @@ export function App(): JSX.Element {
           </>
         )}
       </div>
+
+      <Toasts toasts={toasts} onDismiss={dismissToast} />
     </div>
   )
 }

@@ -1,4 +1,6 @@
-import type { PullRequest } from '../types'
+import type { LocalBranch, PullRequest, RiskLevel, ReviewStatus } from '../types'
+import { highestRisk } from './review'
+import type { SortKey } from './route'
 
 /**
  * One piece of work, not one pull request. PRODUCT-6010 is open in yuvohub and
@@ -76,5 +78,58 @@ export function groupPullRequests(prs: PullRequest[]): TicketGroup[] {
     (a, b) =>
       Date.parse(b.updated_on) - Date.parse(a.updated_on) ||
       (a.key < b.key ? 1 : a.key > b.key ? -1 : 0),
+  )
+}
+
+export type GroupState = 'active' | RiskLevel | 'failed' | 'none'
+
+function isActive(status: ReviewStatus): boolean {
+  return status === 'queued' || status === 'running'
+}
+
+/** The one state that names a group: in flight, else highest risk, else failed, else none. */
+export function groupState(prs: PullRequest[]): GroupState {
+  if (prs.some((pr) => isActive(pr.review_status))) return 'active'
+  const done = prs.filter((pr) => pr.review_status === 'done')
+  const risk = highestRisk(done.map((pr) => pr.risk_effective))
+  if (risk) return risk
+  if (prs.some((pr) => pr.review_status === 'failed' || pr.review_status === 'parse_failed')) {
+    return 'failed'
+  }
+  return 'none'
+}
+
+const RISK_ORDER: Record<string, number> = { active: 0, High: 1, Medium: 2, Low: 3 }
+
+function riskRank(state: GroupState): number {
+  return RISK_ORDER[state] ?? 4
+}
+
+function newest(a: string, b: string): number {
+  return Date.parse(b) - Date.parse(a)
+}
+
+/** Newest keeps the incoming order; Risk is running, High, Medium, Low, then unreviewed. */
+export function sortGroups(groups: TicketGroup[], sort: SortKey): TicketGroup[] {
+  if (sort === 'newest') return groups
+  return [...groups].sort(
+    (a, b) =>
+      riskRank(groupState(a.prs)) - riskRank(groupState(b.prs)) ||
+      newest(a.updated_on, b.updated_on),
+  )
+}
+
+export function branchState(branch: LocalBranch): GroupState {
+  if (isActive(branch.review_status)) return 'active'
+  if (branch.review_status === 'done') return branch.risk_effective ?? 'none'
+  if (branch.review_status === 'failed' || branch.review_status === 'parse_failed') return 'failed'
+  return 'none'
+}
+
+export function sortBranches(branches: LocalBranch[], sort: SortKey): LocalBranch[] {
+  return [...branches].sort(
+    (a, b) =>
+      (sort === 'risk' ? riskRank(branchState(a)) - riskRank(branchState(b)) : 0) ||
+      newest(a.updated_on, b.updated_on),
   )
 }
