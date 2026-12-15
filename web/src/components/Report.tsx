@@ -50,13 +50,10 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
     void load(false)
   }, [load])
 
-  const busy =
-    detail?.review_status === 'queued' || detail?.review_status === 'running'
-
   useEffect(() => {
-    const timer = setInterval(() => void load(true), busy ? 3000 : 30000)
+    const timer = setInterval(() => void load(true), 30000)
     return () => clearInterval(timer)
-  }, [busy, load])
+  }, [load])
 
   const olderBusy = olderRun?.status === 'queued' || olderRun?.status === 'running'
 
@@ -65,7 +62,7 @@ export function Report({ repo, prId, onBack }: ReportProps): JSX.Element {
     const id = selectedId
     const timer = setInterval(() => {
       getReview(id).then(setOlderRun).catch(() => undefined)
-    }, 3000)
+    }, 30000)
     return () => clearInterval(timer)
   }, [olderBusy, selectedId])
 

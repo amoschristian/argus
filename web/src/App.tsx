@@ -69,16 +69,10 @@ export function App(): JSX.Element {
     void load(false)
   }, [load])
 
-  const busy =
-    Boolean(status?.running_review) ||
-    (prs ?? []).some(
-      (pr) => pr.review_status === 'queued' || pr.review_status === 'running',
-    )
-
   useEffect(() => {
-    const timer = setInterval(() => void load(true), busy ? 3000 : 30000)
+    const timer = setInterval(() => void load(true), 30000)
     return () => clearInterval(timer)
-  }, [busy, load])
+  }, [load])
 
   const counts = useMemo(() => {
     const allGroups = groupPullRequests(prs ?? [])
