@@ -45,7 +45,7 @@ body {
   background: var(--bg);
   color: var(--ink);
   font-family: var(--sans);
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
@@ -113,7 +113,7 @@ pre {
 }
 
 .brand-name {
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 650;
   letter-spacing: -0.01em;
 }
@@ -138,7 +138,7 @@ pre {
   border-radius: 6px;
   background: transparent;
   color: var(--ink-3);
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 550;
   text-align: left;
   cursor: pointer;
@@ -190,7 +190,7 @@ pre {
   border-radius: 8px;
   background: transparent;
   color: var(--ink-2);
-  font-size: 13.5px;
+  font-size: 15.5px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
@@ -220,7 +220,7 @@ pre {
   border-radius: 999px;
   background: var(--panel-2);
   color: var(--ink-2);
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1.6;
   font-variant-numeric: tabular-nums;
 }
@@ -235,7 +235,7 @@ pre {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--ink-2);
 }
 
@@ -272,7 +272,7 @@ pre {
 
 .topbar-title h1 {
   margin: 0;
-  font-size: 17px;
+  font-size: 19px;
   font-weight: 620;
   letter-spacing: -0.01em;
 }
@@ -299,7 +299,7 @@ pre {
   border-radius: 6px;
   background: transparent;
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 550;
   cursor: pointer;
   transition: background-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
@@ -342,7 +342,7 @@ pre {
   border: 0;
   outline: none;
   background: transparent;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .search input::placeholder {
@@ -364,7 +364,7 @@ pre {
   border: 1px solid var(--line);
   border-radius: 8px;
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 550;
   text-decoration: none;
   cursor: pointer;
@@ -414,7 +414,7 @@ pre {
 .button--small {
   height: 30px;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: 14px;
   flex: none;
 }
 
@@ -555,7 +555,7 @@ pre {
 
 .group-ticket {
   flex: none;
-  font-size: 11.5px;
+  font-size: 13px;
   color: color-mix(in srgb, var(--accent) 65%, var(--ink-2));
 }
 
@@ -564,7 +564,7 @@ pre {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13.5px;
+  font-size: 15.5px;
   font-weight: 550;
   color: var(--ink);
 }
@@ -577,7 +577,7 @@ pre {
 }
 
 .group-author {
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
@@ -587,7 +587,7 @@ pre {
   border-radius: 5px;
   background: color-mix(in srgb, var(--ink) 3%, transparent);
   color: var(--ink-3);
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1.6;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -602,9 +602,9 @@ pre {
 }
 
 .group-time {
-  min-width: 44px;
+  min-width: 54px;
   text-align: right;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -637,17 +637,17 @@ pre {
 }
 
 .pr-repo {
-  font-size: 11px;
+  font-size: 13px;
   color: var(--ink-2);
 }
 
 .pr-id {
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--ink-2);
 }
 
 .pr-author {
-  font-size: 11px;
+  font-size: 13px;
   color: var(--ink-3);
   white-space: nowrap;
 }
@@ -657,20 +657,20 @@ pre {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
 .pr-files,
 .pr-time {
-  font-size: 11px;
+  font-size: 13px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
 
 .pr-error {
   flex: 1 1 100%;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--error);
 }
 
@@ -682,7 +682,7 @@ pre {
 }
 
 .elapsed {
-  font-size: 11px;
+  font-size: 13px;
   opacity: 0.8;
   font-variant-numeric: tabular-nums;
 }
@@ -713,7 +713,7 @@ pre {
 }
 
 .local-group-repo {
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-2);
   letter-spacing: 0.02em;
@@ -740,7 +740,7 @@ pre {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink);
 }
@@ -750,12 +750,12 @@ pre {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
 .local-commit {
-  font-size: 11px;
+  font-size: 13px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -767,7 +767,7 @@ pre {
 }
 
 .local-base-label {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 620;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -782,7 +782,7 @@ pre {
   border-radius: 6px;
   background: var(--bg-2);
   color: var(--ink-2);
-  font-size: 11px;
+  font-size: 13px;
   cursor: pointer;
   transition: border-color 160ms ease, color 160ms ease;
 }
@@ -799,7 +799,7 @@ pre {
 
 .local-note {
   flex: 1 1 100%;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--warning);
 }
 
@@ -818,7 +818,7 @@ pre {
   padding: 2px 6px;
   border: 1px solid transparent;
   border-radius: 5px;
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 650;
   line-height: 1.4;
   letter-spacing: 0.05em;
@@ -902,7 +902,7 @@ pre {
   border: 0;
   background: transparent;
   color: var(--ink-3);
-  font-size: 12.5px;
+  font-size: 14px;
   cursor: pointer;
   transition: color 160ms ease;
 }
@@ -929,7 +929,7 @@ pre {
   border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
   border-radius: 6px;
   color: var(--accent-hi);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 650;
   line-height: 1.45;
   letter-spacing: 0.08em;
@@ -942,7 +942,7 @@ pre {
 
 .report-title {
   margin: 10px 0 6px;
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 620;
   line-height: 1.25;
   letter-spacing: normal;
@@ -962,7 +962,7 @@ pre {
 }
 
 .report-field dt {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 620;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -971,14 +971,14 @@ pre {
 
 .report-field dd {
   margin: 3px 0 0;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--ink-2);
   overflow-wrap: anywhere;
 }
 
 .report-field dd.report-field-id {
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: 14px;
 }
 
 .run-chips {
@@ -993,7 +993,7 @@ pre {
   border-radius: 6px;
   background: transparent;
   color: var(--ink-3);
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1.5;
   cursor: pointer;
   transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
@@ -1013,7 +1013,7 @@ pre {
 .run-model {
   display: block;
   margin-top: 2px;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--ink-3);
   letter-spacing: normal;
   white-space: nowrap;
@@ -1029,7 +1029,7 @@ pre {
   border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent);
   border-radius: 8px;
   color: var(--warning);
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .stale-bar .button {
@@ -1046,7 +1046,7 @@ pre {
 
 .action-error {
   margin: 0;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--error);
 }
 
@@ -1067,13 +1067,13 @@ pre {
 
 .panel-head h2 {
   margin: 0;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 620;
 }
 
 .panel-count {
   color: var(--ink-3);
-  font-size: 11.5px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1103,7 +1103,7 @@ pre {
   padding: 3px 9px;
   border: 1px solid transparent;
   border-radius: 5px;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1135,7 +1135,7 @@ pre {
 
 .risk-counts {
   margin: 0;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -1149,14 +1149,14 @@ pre {
 
 .risk-reason {
   margin: 0;
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.5;
   color: var(--ink);
 }
 
 .micro-label {
   margin: 0;
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 620;
   text-transform: uppercase;
   letter-spacing: 0.12em;
@@ -1176,7 +1176,7 @@ pre {
   align-items: start;
   padding: 3px 0;
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: 14px;
   line-height: 1.45;
   cursor: pointer;
 }
@@ -1195,7 +1195,7 @@ pre {
 .gaps-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 14px;
 }
 
 .gaps-table thead th {
@@ -1204,7 +1204,7 @@ pre {
   border-bottom: 1px solid var(--line-strong);
   background: var(--panel-2);
   color: var(--ink-3);
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 620;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -1220,7 +1220,7 @@ pre {
 }
 
 .gaps-table th:nth-child(2) {
-  width: 110px;
+  width: 130px;
 }
 
 .gaps-table tbody tr:first-child td {
@@ -1233,7 +1233,7 @@ pre {
   padding: 1px 6px;
   border: 1px solid transparent;
   border-radius: 5px;
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 650;
   line-height: 1.5;
   white-space: nowrap;
@@ -1346,7 +1346,7 @@ pre {
 
 .finding-num {
   padding-top: 3px;
-  font-size: 12.5px;
+  font-size: 14px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -1380,7 +1380,7 @@ pre {
 
 .finding-section-label {
   margin: 0 0 6px;
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 620;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -1389,14 +1389,14 @@ pre {
 
 .finding-section-title {
   margin: 0 0 8px;
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 620;
   color: var(--ink);
 }
 
 .finding-summary-text {
   margin: 0;
-  font-size: 15px;
+  font-size: 17px;
   line-height: 1.65;
   color: var(--ink);
   width: 100%;
@@ -1408,7 +1408,7 @@ pre {
   padding-left: 0;
   list-style: none;
   counter-reset: finding-step;
-  font-size: 15px;
+  font-size: 17px;
   line-height: 1.65;
   color: var(--ink-2);
   width: 100%;
@@ -1447,7 +1447,7 @@ ol.finding-points li::before {
 
 .finding-locations {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 14px;
   line-height: 1.6;
   color: var(--ink-2);
   overflow-wrap: anywhere;
@@ -1463,7 +1463,7 @@ ol.finding-points li::before {
   justify-content: space-between;
   gap: 10px;
   list-style: none;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 620;
   color: var(--ink-2);
   cursor: pointer;
@@ -1479,7 +1479,7 @@ ol.finding-points li::before {
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--panel-2);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 550;
   color: var(--ink-3);
 }
@@ -1494,7 +1494,7 @@ ol.finding-points li::before {
 
 .finding-title {
   min-width: 0;
-  font-size: 17px;
+  font-size: 19px;
   font-weight: 620;
   line-height: 1.4;
   color: var(--ink);
@@ -1503,7 +1503,7 @@ ol.finding-points li::before {
 .finding-location {
   margin: 0;
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.45;
   color: var(--ink-3);
@@ -1515,7 +1515,7 @@ ol.finding-points li::before {
 
 .finding-failure {
   margin: 6px 0 0;
-  font-size: 15px;
+  font-size: 17px;
   line-height: 1.7;
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -1562,7 +1562,7 @@ ol.finding-points li::before {
 
 .finding-fix {
   margin-top: 16px;
-  font-size: 15px;
+  font-size: 17px;
   line-height: 1.7;
   color: var(--ink-2);
   overflow-wrap: anywhere;
@@ -1578,7 +1578,7 @@ ol.finding-points li::before {
   align-items: center;
   gap: 6px;
   margin: 0 0 8px;
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 620;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -1597,7 +1597,7 @@ ol.finding-points li::before {
   border: 1px solid color-mix(in srgb, var(--fixed) 30%, transparent);
   border-radius: 6px;
   color: var(--fixed);
-  font-size: 12.5px;
+  font-size: 14px;
 }
 
 .gaps-table td:first-child {
@@ -1612,13 +1612,13 @@ ol.finding-points li::before {
 
 .verify-row {
   display: grid;
-  grid-template-columns: 110px minmax(0, 1fr);
+  grid-template-columns: 132px minmax(0, 1fr);
   gap: 12px;
 }
 
 .verify-label {
   padding-top: 2px;
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 620;
   text-transform: uppercase;
   letter-spacing: 0.12em;
@@ -1626,7 +1626,7 @@ ol.finding-points li::before {
 }
 
 .verify-value {
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.5;
   color: var(--ink-2);
   overflow-wrap: anywhere;
@@ -1637,7 +1637,7 @@ ol.finding-points li::before {
   align-items: center;
   gap: 8px;
   list-style: none;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 620;
   color: var(--ink);
   cursor: pointer;
@@ -1684,7 +1684,7 @@ ol.finding-points li::before {
   border: 1px solid var(--line);
   border-radius: 8px;
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1692,13 +1692,13 @@ ol.finding-points li::before {
 
 .raw-meta {
   margin: 0;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
 .running-line {
   margin: 0;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--ink-2);
 }
 
@@ -1726,14 +1726,14 @@ ol.finding-points li::before {
 
 .progress-phase {
   margin: 0;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 620;
 }
 
 .progress-pct {
   flex: none;
   color: var(--ink-3);
-  font-size: 11.5px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1762,7 +1762,7 @@ ol.finding-points li::before {
 
 .error-text {
   margin: 0 0 14px;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.55;
   color: var(--ink-2);
   white-space: pre-wrap;
@@ -1778,13 +1778,13 @@ ol.finding-points li::before {
 
 .state-title {
   margin: 0;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
 }
 
 .state-text {
   margin: 0 0 14px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--ink-2);
   overflow-wrap: anywhere;
 }
@@ -1999,7 +1999,7 @@ ol.finding-points li::before {
     display: block;
     margin-bottom: 2px;
     content: attr(data-label);
-    font-size: 9.5px;
+    font-size: 12px;
     font-weight: 620;
     letter-spacing: 0.1em;
     text-transform: uppercase;
@@ -2071,7 +2071,7 @@ ol.finding-points li::before {
   }
 
   .report-title {
-    font-size: 19px;
+    font-size: 21px;
   }
 
   .stale-bar {
