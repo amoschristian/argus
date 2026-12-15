@@ -2,7 +2,8 @@
 
 No I/O here. `extract_text` turns `opencode run --format json` NDJSON into the
 assistant's prose, `extract_usage` sums the cost and tokens of the same stream,
-and `parse_review` turns that prose into the fields the board stores. A
+`extract_text_claude` / `extract_usage_claude` do the same for the
+`claude -p --output-format stream-json` stream, and `parse_review` turns that prose into the fields the board stores. A
 malformed review is data, not an exception: `ParseResult.ok` is false and the
 caller records `parse_failed`.
 
@@ -204,6 +205,105 @@ def extract_usage(stdout: str) -> dict:
             "cache_write": tokens["write"],
         },
     }
+
+
+# ── Claude Code stream-json → text and usage ──────────────────────
+
+# `claude -p --output-format stream-json --verbose` prints one JSON object per
+# line: a `system` init, one `assistant` event per model message (its
+# `message.content` holds `text`, `thinking` and `tool_use` blocks), `user`
+# events carrying tool results, and a final `result` event with the run's
+# `total_cost_usd` and aggregate `usage`.
+
+
+def _claude_events(stdout: str):
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def extract_text_claude(stdout: str) -> str:
+    """The assistant's prose from a Claude Code stream-json run.
+
+    Only `text` blocks of `assistant` events count: tool calls, thinking and
+    tool results never reach the review. The final `result` event repeats the
+    last message, so it is used only when no assistant text was seen (a stream
+    cut short, or a run that printed plain text). Never raises.
+    """
+    found: list[str] = []
+    result_text = ""
+    for event in _claude_events(stdout):
+        kind = _kind(event)
+        if kind == "assistant":
+            message = event.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if isinstance(content, str):
+                found.append(content)
+            elif isinstance(content, list):
+                for block in content:
+                    if _kind(block) == "text" and isinstance(block.get("text"), str):
+                        found.append(block["text"])
+        elif kind == "result" and isinstance(event.get("result"), str):
+            result_text = event["result"]
+    parts = [part.strip("\n") for part in found if part.strip()]
+    if parts:
+        return "\n".join(parts)
+    if result_text.strip():
+        return result_text
+    return stdout or ""
+
+
+def _claude_tokens(usage: dict) -> dict:
+    details = usage.get("output_tokens_details")
+    reasoning = _int(details.get("thinking_tokens")) if isinstance(details, dict) else 0
+    return {
+        "input": _int(usage.get("input_tokens")),
+        "output": _int(usage.get("output_tokens")),
+        "reasoning": reasoning,
+        "cache_read": _int(usage.get("cache_read_input_tokens")),
+        "cache_write": _int(usage.get("cache_creation_input_tokens")),
+    }
+
+
+def extract_usage_claude(stdout: str) -> dict:
+    """Cost and tokens of a Claude Code stream-json run, in `extract_usage`'s shape.
+
+    The `result` event holds the exact `total_cost_usd` and the run's aggregate
+    usage. Without one (the run was killed at the timeout) the tokens are summed
+    from the assistant messages seen so far, once per message id, and the cost is
+    zero: unknown cost is not invented. `reasoning` is the thinking-token share
+    of `output`, not an addition to it. Never raises.
+    """
+    cost = 0.0
+    totals = dict.fromkeys(("input", "output", "reasoning", "cache_read", "cache_write"), 0)
+    seen_result = False
+    by_message: dict[str, dict] = {}
+    for event in _claude_events(stdout):
+        kind = _kind(event)
+        if kind == "result":
+            usage = event.get("usage")
+            cost += _float(event.get("total_cost_usd"))
+            if isinstance(usage, dict):
+                seen_result = True
+                for key, value in _claude_tokens(usage).items():
+                    totals[key] += value
+        elif kind == "assistant":
+            message = event.get("message")
+            usage = message.get("usage") if isinstance(message, dict) else None
+            if isinstance(usage, dict):
+                by_message[str(message.get("id") or len(by_message))] = usage
+    if not seen_result:
+        for usage in by_message.values():
+            for key, value in _claude_tokens(usage).items():
+                totals[key] += value
+    return {"cost_usd": round(cost, COST_DECIMALS), "tokens": totals}
 
 
 # ── prose report → findings ───────────────────────────────────────

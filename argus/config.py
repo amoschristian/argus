@@ -1,8 +1,10 @@
 """Settings for Argus, read once from config.json.
 
-The tracker half is live in Unit 1. `review` is the placeholder for Unit 2's
-self-review runner: the model, the wall-clock budget and the prompt version a
-review row records so a result can be tied to the prompt that produced it.
+The tracker half is live in Unit 1. `review` configures the self-review runner:
+which agent CLI runs it (`runner`: "claude" or "opencode"), the default model,
+the wall-clock budget, the prompt version a review row records so a result can
+be tied to the prompt that produced it, and (claude only) the models the UI may
+pick and the size at which an "auto" effort becomes high.
 """
 
 import json
@@ -36,11 +38,31 @@ class TrackerSettings:
     jev_threshold: float
 
 
+RUNNERS = ("claude", "opencode")
+EFFORTS = ("low", "medium", "high")
+REQUEST_EFFORTS = ("auto",) + EFFORTS
+DEFAULT_CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+DEFAULT_OPENCODE_MODEL = "commandcode/meta/muse-ember-1.1#high"
+
+
+class ConfigError(ValueError):
+    """config.json holds a value Argus cannot run with."""
+
+
 @dataclass(frozen=True)
 class ReviewSettings:
+    # The default model for the configured runner. For opencode it carries its
+    # own `#effort` suffix; for claude it is a bare id from `models`.
     model: str
     timeout_seconds: int
     prompt_version: int
+    runner: str = "claude"
+    # Claude: models a request may choose, and the size of a change above which
+    # effort "auto" becomes high (more than N files or N changed lines; 0 turns
+    # that test off).
+    models: tuple[str, ...] = DEFAULT_CLAUDE_MODELS
+    auto_high_files: int = 25
+    auto_high_lines: int = 1500
 
 
 @dataclass(frozen=True)
@@ -80,6 +102,22 @@ def load_config(path: str | Path | None = None) -> Config:
         for entry in tracker.get("repos", [])
     )
 
+    runner = str(review.get("runner", "claude")).strip().lower()
+    if runner not in RUNNERS:
+        raise ConfigError(
+            f"review.runner must be one of {', '.join(RUNNERS)}, got {runner!r}"
+        )
+    models = tuple(str(m) for m in review.get("models") or DEFAULT_CLAUDE_MODELS)
+    if runner == "claude":
+        model = str(review.get("model") or models[0])
+        if model not in models:
+            raise ConfigError(
+                f"review.model {model!r} is not one of review.models {list(models)}"
+                " (runner is claude)"
+            )
+    else:
+        model = str(review.get("opencodeModel") or review.get("model") or DEFAULT_OPENCODE_MODEL)
+
     return Config(
         host=str(server.get("host", "127.0.0.1")),
         port=int(server.get("port", 9735)),
@@ -95,8 +133,12 @@ def load_config(path: str | Path | None = None) -> Config:
             jev_threshold=float(tracker.get("jevThreshold", 0.6)),
         ),
         review=ReviewSettings(
-            model=str(review.get("model", "commandcode/meta/muse-ember-1.1#high")),
+            model=model,
             timeout_seconds=int(review.get("timeoutSeconds", 1800)),
             prompt_version=int(review.get("promptVersion", 1)),
+            runner=runner,
+            models=models,
+            auto_high_files=int(review.get("autoHighFiles", 25)),
+            auto_high_lines=int(review.get("autoHighLines", 1500)),
         ),
     )

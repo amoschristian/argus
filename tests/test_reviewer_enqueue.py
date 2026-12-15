@@ -40,6 +40,7 @@ class EnqueueTest(unittest.TestCase):
                 model="test-model",
                 timeout_seconds=60,
                 prompt_version=7,
+                runner="opencode",
             ),
         )
         self._old = (

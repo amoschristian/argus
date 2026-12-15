@@ -9,14 +9,16 @@ is:
             anything out in the user's working tree.
   worktree  add a detached worktree at the reviewed commit under /tmp, so the
             review sees exactly that commit and nothing else.
-  agent     run `opencode run --agent reviewer` inside it, read-only.
+  agent     run the configured runner inside it, read-only: `claude -p` (default)
+            or `opencode run --agent reviewer` (`review.runner`).
   parse     pull the JSON block out of the agent's prose into the columns.
   cleanup   remove the worktree and the run directory. The terminal row is
             written after this, so a finished run is never reported while its
             scratch directory is still on disk.
 
-The run's exact cost and token counts are read from the agent's step-finish
-events (`parser.extract_usage`) and written with the terminal row, so cost is
+The run's exact cost and token counts are read from the agent's stream
+(`parser.extract_usage` for opencode step-finish events, `extract_usage_claude`
+for Claude's final result event) and written with the terminal row, so cost is
 attributed per run instead of from the provider console.
 
 Everything is subprocess argument lists — no shell — and the branch and commit
@@ -37,9 +39,10 @@ from pathlib import Path
 import httpx
 
 from . import parser, tracker
-from .config import Config, Repo
+from .config import EFFORTS, REQUEST_EFFORTS, Config, Repo, ReviewSettings
 from .db import Database, Review
 from .prompt import PROMPT_VERSION, build_prompt
+from .reviewer_rules import REVIEWER_RULES
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +55,37 @@ MAX_ERROR_CHARS = 1000
 TAIL_CHARS = 500
 REF_RE = re.compile(r"^\S+$")
 
+# Claude runs with an explicit toolset and no permission prompts (`dontAsk`):
+# whatever is not allowed is denied. The deny list is belt and braces for the
+# few Bash patterns that look like read-only git but are not.
+CLAUDE_TOOLS = ("Read", "Grep", "Glob", "Bash")
+READ_ONLY_GIT = (
+    "diff", "log", "show", "status", "blame", "ls-files", "ls-tree", "rev-parse",
+    "rev-list", "merge-base", "cat-file", "grep", "shortlog", "describe", "name-rev",
+)
+MUTATING_GIT = (
+    "add", "commit", "push", "pull", "fetch", "checkout", "switch", "reset",
+    "restore", "clean", "stash", "merge", "rebase", "cherry-pick", "revert", "rm",
+    "mv", "tag", "branch", "worktree", "apply", "am", "config", "gc", "prune",
+)
+# Filters models pipe git output through.
+READ_ONLY_FILTERS = ("head", "tail", "wc", "sort", "uniq")
+CLAUDE_ALLOWED_TOOLS = ("Read", "Grep", "Glob") + tuple(
+    pattern for cmd in READ_ONLY_FILTERS for pattern in (f"Bash({cmd})", f"Bash({cmd} *)")
+) + tuple(
+    pattern for sub in READ_ONLY_GIT for pattern in (f"Bash(git {sub})", f"Bash(git {sub} *)")
+)
+CLAUDE_DISALLOWED_TOOLS = (
+    ("Edit", "Write", "NotebookEdit")
+    + tuple(f"Bash(git {sub}:*)" for sub in MUTATING_GIT)
+    + ("Bash(git * --output*)", "Bash(rm:*)", "Bash(mv:*)", "Bash(cp:*)",
+       "Bash(sed -i:*)", "Bash(tee:*)", "Bash(curl:*)", "Bash(wget:*)")
+)
+# No user hooks (a global PreToolUse hook rewrites Bash through another tool),
+# and only the repository's own project settings. `--bare` is not used: it would
+# drop the OAuth login this machine authenticates with.
+CLAUDE_SETTINGS = '{"disableAllHooks": true}'
+
 
 class ReviewError(Exception):
     """A run that cannot produce a review. Expected, logged as WARNING."""
@@ -63,6 +97,10 @@ class ReviewTimeout(ReviewError):
 
 class ReviewConflict(Exception):
     """A review of this commit is already queued or running."""
+
+
+class InvalidReviewOptions(ValueError):
+    """A requested model or effort that Argus does not offer."""
 
 
 # The in-flight run, or None. The API reads this as /api/status.running_review.
@@ -120,10 +158,53 @@ async def _worker_loop() -> None:
 # ── enqueue ───────────────────────────────────────────────────────
 
 
-def enqueue(repo: str, pr_id: int, source_commit: str, force: bool) -> tuple[Review, bool]:
+def stored_model(
+    settings: ReviewSettings, model: str | None = None, effort: str | None = None
+) -> str:
+    """The `model` column for a new run: `<model>#<effort>`.
+
+    Raises InvalidReviewOptions for a model or effort outside what is offered.
+    Opencode keeps its configured model string (which carries its own effort);
+    a requested model or effort is ignored there. For Claude the effort may be
+    "auto", which `_run_job` resolves once the size of the change is known.
+    """
+    if effort is not None and effort not in REQUEST_EFFORTS:
+        raise InvalidReviewOptions(
+            f"effort must be one of {', '.join(REQUEST_EFFORTS)}, got {effort!r}"
+        )
+    if settings.runner != "claude":
+        return settings.model
+    chosen = model or settings.model
+    if chosen not in settings.models:
+        raise InvalidReviewOptions(
+            f"model must be one of {', '.join(settings.models)}, got {chosen!r}"
+        )
+    return f"{chosen}#{effort or 'auto'}"
+
+
+def resolve_effort(
+    effort: str, settings: ReviewSettings, files: int, lines: int
+) -> str:
+    """Auto is medium, or high for a big change; an explicit effort stays."""
+    if effort in EFFORTS:
+        return effort
+    big_files = settings.auto_high_files > 0 and files > settings.auto_high_files
+    big_lines = settings.auto_high_lines > 0 and lines > settings.auto_high_lines
+    return "high" if big_files or big_lines else "medium"
+
+
+def enqueue(
+    repo: str,
+    pr_id: int,
+    source_commit: str,
+    force: bool,
+    model: str | None = None,
+    effort: str | None = None,
+) -> tuple[Review, bool]:
     """Queue a PR review or reuse a finished one. True when a row was created."""
     if _database is None or _config is None or _queue is None:
         raise RuntimeError("review runner is not started")
+    chosen_model = stored_model(_config.review, model, effort)
 
     published = _database.get_reviews_for_commit(repo, pr_id, source_commit)
     for review in published:
@@ -138,7 +219,7 @@ def enqueue(repo: str, pr_id: int, source_commit: str, force: bool) -> tuple[Rev
         repo=repo,
         pr_id=pr_id,
         source_commit=source_commit,
-        model=_config.review.model,
+        model=chosen_model,
         prompt_version=PROMPT_VERSION,
     )
     _queue.put_nowait(review.id)
@@ -150,11 +231,18 @@ def enqueue(repo: str, pr_id: int, source_commit: str, force: bool) -> tuple[Rev
 
 
 def enqueue_local(
-    repo: str, branch: str, base_branch: str, source_commit: str, force: bool
+    repo: str,
+    branch: str,
+    base_branch: str,
+    source_commit: str,
+    force: bool,
+    model: str | None = None,
+    effort: str | None = None,
 ) -> tuple[Review, bool]:
     """Queue a local branch review or reuse a finished one. True when created."""
     if _database is None or _config is None or _queue is None:
         raise RuntimeError("review runner is not started")
+    chosen_model = stored_model(_config.review, model, effort)
 
     published = _database.get_local_reviews_for_commit(
         repo, branch, source_commit, base_branch
@@ -173,7 +261,7 @@ def enqueue_local(
         branch=branch,
         base_branch=base_branch,
         source_commit=source_commit,
-        model=_config.review.model,
+        model=chosen_model,
         prompt_version=PROMPT_VERSION,
     )
     _queue.put_nowait(review.id)
@@ -229,6 +317,7 @@ async def _run_job(review_id: int) -> None:
         "base_branch": review.base_branch or None,
         "stage": "fetch",
         "started_at": started_at,
+        "model": review.model,
     }
     database.update_review(
         review_id, status="running", stage="fetch", started_at=started_at, error=""
@@ -294,6 +383,22 @@ async def _run_job(review_id: int) -> None:
         if not changed_files:
             raise ReviewError(f"empty diff origin/{destination}...{commit}")
 
+        run_model = review.model
+        if _config.review.runner == "claude":
+            changed_lines = await _changed_lines(local_path, destination, commit)
+            run_model = _resolve_run_model(
+                review.model, _config.review, len(changed_files), changed_lines
+            )
+            if run_model != review.model:
+                # Written before the agent starts, so the UI shows what ran.
+                database.update_review(review_id, model=run_model)
+            if running_review is not None:
+                running_review["model"] = run_model
+                logger.info(
+                    "review effort resolved review=%s model=%s files=%s lines=%s",
+                    review_id, run_model, len(changed_files), changed_lines,
+                )
+
         if review.target_kind == "local":
             description = ""
         else:
@@ -338,11 +443,16 @@ async def _run_job(review_id: int) -> None:
         # Read the exact usage before judging the outcome: a run that produced
         # an unparseable report still spent the tokens. A run that failed before
         # the agent started leaves the columns untouched (unknown, not free).
-        usage_columns = _usage_columns(parser.extract_usage(stdout))
-        text = parser.extract_text(stdout)
+        if _config.review.runner == "claude":
+            usage_columns = _usage_columns(parser.extract_usage_claude(stdout))
+            text = parser.extract_text_claude(stdout)
+        else:
+            usage_columns = _usage_columns(parser.extract_usage(stdout))
+            text = parser.extract_text(stdout)
         if returncode != 0 and not text.strip():
             raise ReviewError(
-                f"opencode exited {returncode}: {_tail_text(stderr or stdout)}"
+                f"{_config.review.runner} exited {returncode}: "
+                f"{_tail_text(stderr or stdout)}"
             )
 
         _stage(review_id, "parse")
@@ -396,6 +506,36 @@ async def _run_job(review_id: int) -> None:
             # exactly once, after the worktree is gone (or its removal failed).
             _finish(review, terminal, started_at, findings)
             running_review = None
+
+
+async def _changed_lines(local_path: Path, destination: str, commit: str) -> int:
+    """Added plus deleted lines of the reviewed range; 0 if it cannot be counted."""
+    try:
+        output = await _git(
+            local_path,
+            ["diff", "--numstat", f"origin/{destination}...{commit}"],
+            GIT_TIMEOUT_SECONDS,
+        )
+    except Exception as error:
+        logger.warning("review diff size failed range=%s error=%s", commit, error)
+        return 0
+    total = 0
+    for line in output.splitlines():
+        added, _, rest = line.partition("\t")
+        deleted = rest.partition("\t")[0]
+        if added.isdigit() and deleted.isdigit():  # binary files show "-"
+            total += int(added) + int(deleted)
+    return total
+
+
+def _resolve_run_model(
+    stored: str, settings: ReviewSettings, files: int, lines: int
+) -> str:
+    """`<model>#auto` becomes `<model>#medium|high`; anything else is unchanged."""
+    model, _, effort = stored.partition("#")
+    if effort not in REQUEST_EFFORTS:
+        effort = "auto"
+    return f"{model}#{resolve_effort(effort, settings, files, lines)}"
 
 
 # ── stages ────────────────────────────────────────────────────────
@@ -568,21 +708,59 @@ async def _git(local_path: Path, args: list[str], timeout: int) -> str:
     return text
 
 
+def build_claude_argv(binary: str, model: str, effort: str) -> list[str]:
+    """The `claude` command line for one review. Pure, so it can be asserted.
+
+    The prompt is not an argument: it goes in on stdin (`-p` reads it there),
+    which keeps it out of `ps` and clear of the variadic tool flags. The reviewer
+    rules ride along as an appended system prompt.
+    """
+    return [
+        binary, "-p",
+        "--model", model,
+        "--effort", effort,
+        "--output-format", "stream-json", "--verbose",
+        "--tools", ",".join(CLAUDE_TOOLS),
+        "--permission-mode", "dontAsk",
+        f"--allowedTools={','.join(CLAUDE_ALLOWED_TOOLS)}",
+        f"--disallowedTools={','.join(CLAUDE_DISALLOWED_TOOLS)}",
+        "--append-system-prompt", REVIEWER_RULES,
+        "--strict-mcp-config",
+        "--setting-sources", "project",
+        "--settings", CLAUDE_SETTINGS,
+        "--no-session-persistence",
+    ]
+
+
 async def _run_agent(worktree: Path, prompt: str, timeout: int) -> tuple[int, str, str]:
     assert _config is not None
-    binary = _opencode_binary()
-    if binary is None:
-        raise ReviewError("opencode binary not found")
+    runner = _config.review.runner
+    # `_run_job` records the resolved `<model>#<effort>` on the live status.
+    stored = (running_review or {}).get("model") or _config.review.model
+    stdin_data: bytes | None = None
+    if runner == "claude":
+        binary = _runner_binary("claude")
+        name, _, effort = stored.partition("#")
+        argv = build_claude_argv(
+            binary, name, effort if effort in EFFORTS else "medium"
+        )
+        stdin_data = prompt.encode()
+    else:
+        binary = _runner_binary("opencode")
+        argv = [
+            binary, "run", "--agent", "reviewer", "-m", stored,
+            "--format", "json", prompt,
+        ]
     process = await asyncio.create_subprocess_exec(
-        binary, "run", "--agent", "reviewer", "-m", _config.review.model,
-        "--format", "json", prompt,
+        *argv,
         cwd=str(worktree),
         env=_agent_environment(),
+        stdin=asyncio.subprocess.PIPE if stdin_data is not None else None,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
     )
-    stdout, stderr = await _communicate(process, timeout, group=True)
+    stdout, stderr = await _communicate(process, timeout, group=True, input_data=stdin_data)
     return (
         process.returncode if process.returncode is not None else -1,
         stdout.decode(errors="replace"),
@@ -591,10 +769,14 @@ async def _run_agent(worktree: Path, prompt: str, timeout: int) -> tuple[int, st
 
 
 async def _communicate(
-    process: asyncio.subprocess.Process, timeout: int, *, group: bool = False
+    process: asyncio.subprocess.Process,
+    timeout: int,
+    *,
+    group: bool = False,
+    input_data: bytes | None = None,
 ) -> tuple[bytes, bytes]:
     try:
-        return await asyncio.wait_for(process.communicate(), timeout)
+        return await asyncio.wait_for(process.communicate(input_data), timeout)
     except asyncio.TimeoutError:
         await _terminate(process, group=group)
         raise ReviewTimeout(f"timeout after {timeout}s")
@@ -625,21 +807,30 @@ def _signal(process: asyncio.subprocess.Process, number: int, group: bool) -> No
         pass
 
 
-def _opencode_binary() -> str | None:
-    candidate = Path.home() / ".opencode" / "bin" / "opencode"
-    if candidate.is_file():
-        return str(candidate)
-    return shutil.which("opencode")
+def _runner_binary(runner: str) -> str:
+    """The runner's executable, or a ReviewError naming what is missing."""
+    if runner == "claude":
+        candidate = Path.home() / ".local" / "bin" / "claude"
+        found = str(candidate) if candidate.is_file() else shutil.which("claude")
+    else:
+        candidate = Path.home() / ".opencode" / "bin" / "opencode"
+        found = str(candidate) if candidate.is_file() else shutil.which("opencode")
+    if found is None:
+        raise ReviewError(f"{runner} binary not found")
+    return found
 
 
 def _agent_environment() -> dict[str, str]:
-    """The parent environment without secrets, with node/opencode on PATH."""
+    """The parent environment without secrets, with claude/opencode/node on PATH."""
     environment = {
         key: value
         for key, value in os.environ.items()
         if key != "BITBUCKET_TOKEN" and not key.startswith("ARGUS_")
     }
-    path_parts = [str(Path.home() / ".opencode" / "bin")]
+    path_parts = [
+        str(Path.home() / ".local" / "bin"),
+        str(Path.home() / ".opencode" / "bin"),
+    ]
     path_parts.extend(
         str(path)
         for path in sorted(

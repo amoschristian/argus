@@ -1,10 +1,12 @@
 import type { JSX } from 'preact'
 import type { LocalBranch, RunningReview } from '../types'
 import { repoName } from '../lib/payrollGroups'
-import { absoluteTime, relativeTime } from '../lib/time'
-import { Elapsed } from './Elapsed'
+import { branchState } from '../lib/payrollGroups'
+import { absoluteTime, relativeTime, useNow } from '../lib/time'
+import { EmptyState } from './EmptyState'
 import { ProgressBar } from './ProgressSteps'
-import { LocalChip } from './ReviewChip'
+import { ReviewActions } from './ReviewActions'
+import { StatusBadge, StaleChip } from './StatusBadge'
 
 interface LocalBoardProps {
   branches: LocalBranch[]
@@ -14,6 +16,8 @@ interface LocalBoardProps {
   loading: boolean
   error: string
   totalBranches: number
+  filterLabels: string[]
+  onClearFilters: () => void
   onSelfReview: (branch: LocalBranch, force: boolean) => void
   onViewReport: (branch: LocalBranch) => void
   onRetry: () => void
@@ -38,6 +42,8 @@ export function LocalBoard({
   loading,
   error,
   totalBranches,
+  filterLabels,
+  onClearFilters,
   onSelfReview,
   onViewReport,
   onRetry,
@@ -69,12 +75,13 @@ export function LocalBoard({
         {!error && loading && branches.length === 0 && <LocalSkeleton />}
 
         {!error && !loading && branches.length === 0 && (
-          <div class="state">
-            <p class="state-title">{totalBranches === 0 ? 'No local branches' : 'No results'}</p>
-            {totalBranches === 0 && (
-              <p class="state-text">No local branches were found for the configured repositories.</p>
-            )}
-          </div>
+          <EmptyState
+            empty={totalBranches === 0}
+            emptyTitle="No local branches"
+            emptyText="No local branches were found for the configured repositories."
+            filterLabels={filterLabels}
+            onClear={onClearFilters}
+          />
         )}
 
         {!error && groups.length > 0 && (
@@ -127,27 +134,22 @@ function LocalRow({
   onSelfReview: (branch: LocalBranch, force: boolean) => void
   onViewReport: (branch: LocalBranch) => void
 }): JSX.Element {
-  const running = branch.review_status === 'running'
-  const queued = branch.review_status === 'queued'
-  const done = branch.review_status === 'done'
-  const failed = branch.review_status === 'failed'
-  const parseFailed = branch.review_status === 'parse_failed'
-  const none = !running && !queued && !done && !failed && !parseFailed
+  const now = useNow()
+  const active = branch.review_status === 'running' || branch.review_status === 'queued'
   const activeRun =
-    running &&
+    branch.review_status === 'running' &&
     runningReview &&
     runningReview.target_kind === 'local' &&
     runningReview.repo === branch.repo &&
     runningReview.branch === branch.branch
       ? runningReview
       : null
-  const startedAt = activeRun ? activeRun.started_at : 0
   const base = branch.default_base || branch.base_branch
   const canReview = Boolean(base)
   const commitSubject = branch.commit_subject?.trim() || '—'
 
   return (
-    <div class="pr-row local-row">
+    <div class="pr-row local-row stripe" data-state={branchState(branch)}>
       <div class="pr-main">
         <span class="badge badge--local">Local</span>
         <div class="local-main">
@@ -163,9 +165,15 @@ function LocalRow({
         </span>
         {branch.current && <span class="group-chip group-chip--current">Current</span>}
         <span class="pr-time mono" title={absoluteTime(branch.updated_on)}>
-          {relativeTime(branch.updated_on)}
+          {relativeTime(branch.updated_on, now)}
         </span>
-        <LocalChip branch={branch} />
+        <StatusBadge
+          status={branch.review_status}
+          stage={branch.review_stage}
+          risk={branch.risk_effective}
+          findings={branch.findings_count}
+        />
+        {branch.stale && branch.review_status === 'done' && <StaleChip />}
 
         {error && <span class="pr-error">{error}</span>}
         {!canReview && (
@@ -174,80 +182,18 @@ function LocalRow({
       </div>
 
       <div class="pr-actions">
-        {running && (
-          <button type="button" class="button button--primary button--small" disabled>
-            Running
-            {startedAt > 0 && <Elapsed from={startedAt} />}
-          </button>
-        )}
-
-        {queued && (
-          <button type="button" class="button button--primary button--small" disabled>
-            Queued
-          </button>
-        )}
-
-        {none && (
-          <button
-            type="button"
-            class="button button--primary button--small"
-            disabled={pending || !canReview}
-            onClick={() => onSelfReview(branch, false)}
-          >
-            Self-review
-          </button>
-        )}
-
-        {done && !branch.stale && (
-          <>
-            <button type="button" class="button button--small" onClick={() => onViewReport(branch)}>
-              View report
-            </button>
-            <button
-              type="button"
-              class="button button--ghost button--small"
-              disabled={pending || !canReview}
-              onClick={() => onSelfReview(branch, true)}
-            >
-              Re-run
-            </button>
-          </>
-        )}
-
-        {done && branch.stale && (
-          <>
-            <button
-              type="button"
-              class="button button--primary button--small"
-              disabled={pending || !canReview}
-              onClick={() => onSelfReview(branch, false)}
-            >
-              Self-review
-            </button>
-            <button
-              type="button"
-              class="button button--ghost button--small"
-              onClick={() => onViewReport(branch)}
-            >
-              View report
-            </button>
-          </>
-        )}
-
-        {failed && (
-          <button type="button" class="button button--small" onClick={() => onViewReport(branch)}>
-            View report
-          </button>
-        )}
-
-        {parseFailed && (
-          <button type="button" class="button button--small" onClick={() => onViewReport(branch)}>
-            View report
-          </button>
-        )}
+        <ReviewActions
+          status={branch.review_status}
+          stale={branch.stale}
+          pending={pending}
+          canStart={canReview}
+          startedAt={activeRun ? activeRun.started_at : 0}
+          onStart={(force) => onSelfReview(branch, force)}
+          onView={() => onViewReport(branch)}
+        />
       </div>
 
-      {(running || queued) && (
+      {active && (
         <div class="pr-progress">
           <ProgressBar stage={branch.review_stage} status={branch.review_status} />
         </div>

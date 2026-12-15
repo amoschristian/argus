@@ -6,7 +6,8 @@ Dev:  .venv/bin/uvicorn argus.main:app --host 127.0.0.1 --port 9735
 
 Unit 2 added the self-review runner: POST /api/prs/{repo}/{pr_id}/review
 queues one, GET /api/status shows the stage it is in. Unit 3 serves the built
-Preact board from web/dist.
+Preact board from web/dist. Review requests take an optional `model` and
+`effort` (see reviewer.stored_model); /api/status reports the options on offer.
 """
 
 import json
@@ -17,10 +18,12 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from typing import Literal
+
 from pydantic import BaseModel
 
 from . import local, reviewer
-from .config import Repo, load_config
+from .config import REQUEST_EFFORTS, Repo, load_config
 from .db import Database, PullRequest, Review
 from .tracker import Tracker
 
@@ -244,6 +247,14 @@ async def api_status():
         "last_poll_changed": tracker.last_poll_changed,
         "open_count": database.count_open(),
         "running_review": reviewer.running_review or False,
+        "review_options": {
+            "runner": config.review.runner,
+            "models": list(config.review.models),
+            "efforts": list(REQUEST_EFFORTS),
+            "default_model": config.review.model.partition("#")[0],
+            "auto_high_files": config.review.auto_high_files,
+            "auto_high_lines": config.review.auto_high_lines,
+        },
     }
 
 
@@ -341,6 +352,8 @@ class LocalReviewRequest(BaseModel):
     branch: str
     base: str | None = None
     force: bool = False
+    model: str | None = None
+    effort: Literal["auto", "low", "medium", "high"] | None = None
 
 
 @app.post("/api/local/reviews")
@@ -352,6 +365,7 @@ async def api_start_local_review(body: LocalReviewRequest):
     if not str(repository.local_path) or not repository.local_path.is_dir():
         raise HTTPException(status_code=400, detail="repository local path not found")
 
+    _check_review_options(body.model, body.effort)
     base = (body.base or "").strip() or repository.default_base
     if not base:
         raise HTTPException(
@@ -377,7 +391,8 @@ async def api_start_local_review(body: LocalReviewRequest):
 
     try:
         review, created = reviewer.enqueue_local(
-            repository.name, branch, base, head_commit, bool(body.force)
+            repository.name, branch, base, head_commit, bool(body.force),
+            body.model, body.effort,
         )
     except reviewer.ReviewConflict:
         return JSONResponse(
@@ -409,6 +424,16 @@ async def api_review(review_id: int):
 
 class ReviewRequest(BaseModel):
     force: bool = False
+    model: str | None = None
+    effort: Literal["auto", "low", "medium", "high"] | None = None
+
+
+def _check_review_options(model: str | None, effort: str | None) -> None:
+    """400 for a model or effort the runner does not offer, before queueing."""
+    try:
+        reviewer.stored_model(config.review, model, effort)
+    except reviewer.InvalidReviewOptions as error:
+        raise HTTPException(status_code=400, detail=str(error))
 
 
 @app.post("/api/prs/{repo:path}/{pr_id}/review")
@@ -417,8 +442,13 @@ async def api_start_review(repo: str, pr_id: int, body: ReviewRequest | None = N
     if pr is None:
         raise HTTPException(status_code=404, detail="pull request not tracked")
     force = bool(body.force) if body else False
+    model = body.model if body else None
+    effort = body.effort if body else None
+    _check_review_options(model, effort)
     try:
-        review, created = reviewer.enqueue(repo, pr_id, pr.source_commit, force)
+        review, created = reviewer.enqueue(
+            repo, pr_id, pr.source_commit, force, model, effort
+        )
     except reviewer.ReviewConflict:
         return JSONResponse(
             status_code=409, content={"error": "review already running"}

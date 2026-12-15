@@ -1,5 +1,6 @@
 import type { JSX } from 'preact'
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks'
+import { ChevronRight, ExternalLink, Link as LinkIcon } from 'lucide-preact'
 import type {
   LocalBranchDetail,
   PullRequestDetail,
@@ -13,11 +14,15 @@ import {
   startLocalReview,
   startReview,
 } from '../lib/api'
+import { copyText } from '../lib/clipboard'
+import { requestNotifyPermission } from '../lib/notify'
 import { ticketOf, ticketOfBranch, repoName } from '../lib/payrollGroups'
-import { absoluteTime, relativeTime } from '../lib/time'
+import { navigate, reportRoute, useRoute } from '../lib/route'
+import { absoluteTime, relativeTime, useNow } from '../lib/time'
 import { formatModel } from '../lib/review'
 import { Elapsed } from './Elapsed'
 import { ProgressSteps } from './ProgressSteps'
+import { StatusBadge } from './StatusBadge'
 import {
   FindingsPanel,
   RawPanel,
@@ -29,11 +34,13 @@ import {
 interface ReportProps {
   target: ReportTarget
   onBack: () => void
+  /** Sidebar toggle, shown at the start of the bar. */
+  menu?: JSX.Element
 }
 
 type ReportDetail = PullRequestDetail | LocalBranchDetail
 
-export function Report({ target, onBack }: ReportProps): JSX.Element {
+export function Report({ target, onBack, menu }: ReportProps): JSX.Element {
   const kind = target.kind
   const repo = target.repo
   const prId = target.kind === 'pr' ? target.prId : null
@@ -42,7 +49,10 @@ export function Report({ target, onBack }: ReportProps): JSX.Element {
   const [detail, setDetail] = useState<ReportDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const route = useRoute()
+  const selectedId = route.run
+  const now = useNow()
+  const [linkCopied, setLinkCopied] = useState(false)
   const [olderRun, setOlderRun] = useState<ReviewDetail | null>(null)
   const [pending, setPending] = useState(false)
   const [actionError, setActionError] = useState('')
@@ -77,6 +87,12 @@ export function Report({ target, onBack }: ReportProps): JSX.Element {
     return () => clearInterval(timer)
   }, [load])
 
+  useEffect(() => {
+    if (!linkCopied) return
+    const timer = setTimeout(() => setLinkCopied(false), 1600)
+    return () => clearTimeout(timer)
+  }, [linkCopied])
+
   const olderBusy = olderRun?.status === 'queued' || olderRun?.status === 'running'
 
   useEffect(() => {
@@ -89,6 +105,17 @@ export function Report({ target, onBack }: ReportProps): JSX.Element {
   }, [olderBusy, selectedId])
 
   const latest = detail?.latest_review ?? null
+
+  // A `?run=` for a run other than the latest has to be fetched on its own.
+  const latestId = latest ? latest.id : null
+  const detailReady = detail !== null
+  useEffect(() => {
+    if (selectedId === null || !detailReady || latestId === selectedId) return
+    if (olderRun && olderRun.id === selectedId) return
+    getReview(selectedId)
+      .then(setOlderRun)
+      .catch((caught) => setActionError((caught as Error).message))
+  }, [selectedId, latestId, detailReady])
 
   const run = useMemo(() => {
     if (selectedId === null) return latest
@@ -105,13 +132,8 @@ export function Report({ target, onBack }: ReportProps): JSX.Element {
   const ticket = prDetail ? ticketOf(prDetail) : localDetail ? ticketOfBranch(localDetail.branch) : null
 
   function selectRun(id: number) {
-    setSelectedId(id)
     setActionError('')
-    if (latest && latest.id === id) {
-      setOlderRun(null)
-      return
-    }
-    getReview(id).then(setOlderRun).catch((caught) => setActionError((caught as Error).message))
+    navigate(reportRoute(target, latest && latest.id === id ? null : id), { replace: true })
   }
 
   async function startRun(force: boolean) {
@@ -121,17 +143,18 @@ export function Report({ target, onBack }: ReportProps): JSX.Element {
     }
     setPending(true)
     setActionError('')
+    requestNotifyPermission()
     try {
       const result =
         kind === 'pr' && prId !== null
           ? await startReview(repo, prId, force)
           : await startLocalReview(repo, branch ?? '', localBase, force)
       if (result.status === 200 && result.review) {
-        setSelectedId(result.review.id)
         setOlderRun(result.review)
+        navigate(reportRoute(target, result.review.id), { replace: true })
       } else {
-        setSelectedId(null)
         setOlderRun(null)
+        navigate(reportRoute(target), { replace: true })
       }
       await load(true)
     } catch (caught) {
@@ -144,19 +167,54 @@ export function Report({ target, onBack }: ReportProps): JSX.Element {
   return (
     <div class="report">
       <div class="report-bar">
-        <button type="button" class="back" onClick={onBack}>
-          {kind === 'local' ? '← Local branches' : '← Pull requests'}
-        </button>
-        {run?.status === 'done' && !stale && (
+        {menu}
+        <nav class="crumbs" aria-label="Breadcrumb">
+          <button type="button" class="back" onClick={onBack}>
+            {kind === 'local' ? 'Local branches' : 'Pull requests'}
+          </button>
+          {ticket && (
+            <>
+              <ChevronRight class="crumb-sep" aria-hidden="true" />
+              <span class="crumb mono">{ticket}</span>
+            </>
+          )}
+          <ChevronRight class="crumb-sep" aria-hidden="true" />
+          <span class="crumb crumb--current mono" aria-current="page">
+            {kind === 'pr' ? `${repoName(repo)} #${prId}` : branch}
+          </span>
+        </nav>
+        <div class="report-bar-actions">
+          {run?.status === 'done' && !stale && (
+            <button
+              type="button"
+              class="button button--primary button--small"
+              disabled={pending || !canStart}
+              onClick={() => void startRun(true)}
+            >
+              Re-run
+            </button>
+          )}
+          {prDetail && (
+            <a
+              class="button button--small"
+              href={prDetail.url}
+              target="_blank"
+              rel="noreferrer"
+              title="Open pull request"
+            >
+              Open PR
+              <ExternalLink aria-hidden="true" />
+            </a>
+          )}
           <button
             type="button"
-            class="button button--primary button--small"
-            disabled={pending || !canStart}
-            onClick={() => void startRun(true)}
+            class="button button--small"
+            onClick={() => void copyText(location.href).then(setLinkCopied)}
           >
-            Re-run
+            <LinkIcon aria-hidden="true" />
+            {linkCopied ? 'Copied' : 'Copy link'}
           </button>
-        )}
+        </div>
       </div>
 
       {error && !detail && (
@@ -176,17 +234,6 @@ export function Report({ target, onBack }: ReportProps): JSX.Element {
             <div class="report-head-row">
               {ticket && <span class="report-ticket mono">{ticket}</span>}
               {localDetail && <span class="badge badge--local">Local</span>}
-              {prDetail && (
-                <a
-                  class="button button--small report-open"
-                  href={prDetail.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  title="Open pull request"
-                >
-                  Open pull request
-                </a>
-              )}
             </div>
             <h1 class="report-title">
               {prDetail ? prDetail.title : localDetail?.branch ?? ''}
@@ -267,9 +314,15 @@ export function Report({ target, onBack }: ReportProps): JSX.Element {
                     onClick={() => selectRun(review.id)}
                     title={review.model}
                   >
-                    <span>
-                      Run #{review.run_no} · {review.status} ·{' '}
-                      {relativeTime(review.finished_at ?? review.started_at)}
+                    <span class="run-chip-line">
+                      Run #{review.run_no}
+                      <StatusBadge
+                        status={review.status}
+                        stage={review.stage}
+                        risk={review.risk_effective}
+                        findings={review.findings_count}
+                      />
+                      {relativeTime(review.finished_at ?? review.started_at, now)}
                     </span>
                     <span class="run-model">
                       {label.name} · {label.effort}
@@ -354,7 +407,12 @@ export function Report({ target, onBack }: ReportProps): JSX.Element {
           {run?.status === 'done' && (
             <>
               <RiskCard run={run} />
-              <FindingsPanel findings={run.findings ?? []} />
+              <FindingsPanel
+                findings={run.findings ?? []}
+                repo={run.repo}
+                commit={run.source_commit}
+                remote={kind === 'pr'}
+              />
               {(run.ticket_gaps?.length ?? 0) > 0 && (
                 <TicketGapsPanel gaps={run.ticket_gaps ?? []} />
               )}

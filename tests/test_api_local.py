@@ -73,7 +73,8 @@ class LocalApiTest(unittest.IsolatedAsyncioTestCase):
                 jev_threshold=0.6,
             ),
             review=ReviewSettings(
-                model="test-model", timeout_seconds=60, prompt_version=7
+                model="test-model", timeout_seconds=60, prompt_version=7,
+                runner="opencode",
             ),
         )
         self._old_main = (main.config, main.database)

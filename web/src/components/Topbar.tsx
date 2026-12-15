@@ -1,7 +1,10 @@
 import type { JSX } from 'preact'
 import { RefreshCw, Search } from 'lucide-preact'
+import type { SortKey } from '../lib/route'
 
 interface TopbarProps {
+  /** Sidebar toggle, shown before the title. */
+  menu?: JSX.Element
   title: string
   searchPlaceholder?: string
   repos: string[]
@@ -9,12 +12,15 @@ interface TopbarProps {
   showAll?: boolean
   query: string
   refreshing: boolean
+  sort: SortKey
+  onSort: (sort: SortKey) => void
   onRepo: (repo: string) => void
   onQuery: (query: string) => void
   onRefresh: () => void
 }
 
 export function Topbar({
+  menu,
   title,
   searchPlaceholder = 'Search',
   repos,
@@ -22,6 +28,8 @@ export function Topbar({
   showAll = true,
   query,
   refreshing,
+  sort,
+  onSort,
   onRepo,
   onQuery,
   onRefresh,
@@ -29,6 +37,7 @@ export function Topbar({
   return (
     <header class="topbar">
       <div class="topbar-title">
+        {menu}
         <h1>{title}</h1>
       </div>
 
@@ -42,8 +51,14 @@ export function Topbar({
             autocomplete="off"
             spellcheck={false}
             aria-label="Search"
+            data-search
             onInput={(event) => onQuery((event.target as HTMLInputElement).value)}
           />
+          {!query && (
+            <kbd class="search-hint" aria-hidden="true">
+              /
+            </kbd>
+          )}
         </label>
 
         <div class="segmented" role="group" aria-label="Repository">
@@ -70,10 +85,24 @@ export function Topbar({
           ))}
         </div>
 
+        <div class="segmented" role="group" aria-label="Sort">
+          {(['newest', 'risk'] as const).map((key) => (
+            <button
+              type="button"
+              key={key}
+              class={sort === key ? 'is-active' : ''}
+              aria-pressed={sort === key}
+              onClick={() => onSort(key)}
+            >
+              {key === 'newest' ? 'Newest' : 'Risk'}
+            </button>
+          ))}
+        </div>
+
         <button
           type="button"
           class="icon-button"
-          title="Refresh"
+          title="Refresh (r)"
           aria-label="Refresh"
           disabled={refreshing}
           onClick={onRefresh}
